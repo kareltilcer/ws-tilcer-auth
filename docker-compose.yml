@@ -1,0 +1,46 @@
+version: "3.9"
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: tilcer-auth-backend:dev
+    container_name: tilcer-auth-backend
+    environment:
+      AUTH_DB_PATH: /data/auth.db
+      AUTH_BASE_URL: ${AUTH_BASE_URL:-http://localhost:8080}
+      AUTH_ALLOWED_ORIGINS: ${AUTH_ALLOWED_ORIGINS:-http://localhost:5173}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-only-change-me-jwt-secret-32-bytes!}
+      AUTH_SERVICE_SECRET: ${AUTH_SERVICE_SECRET:-dev-only-change-me-service-secret}
+      AUTH_TOTP_ENC_KEY: ${AUTH_TOTP_ENC_KEY:-dev-only-change-me-totp-aesgcm-key32}
+      AUTH_BOOTSTRAP_EMAIL: ${AUTH_BOOTSTRAP_EMAIL:-superdev}
+      AUTH_BOOTSTRAP_PASSWORD: ${AUTH_BOOTSTRAP_PASSWORD:-superdev}
+      AUTH_DEFAULT_ROLES: ${AUTH_DEFAULT_ROLES:-admin,editor,reader}
+      AUTH_SESSION_TTL_DAYS: ${AUTH_SESSION_TTL_DAYS:-90}
+      AUTH_DEV_SEED: ${AUTH_DEV_SEED:-true}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-auth@tilcer.cz}
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+    volumes:
+      - auth-data:/data
+    ports:
+      - "8080:8080"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      # Vite bakes VITE_* at build time; the Nginx runtime image cannot see env.
+      args:
+        VITE_API_BASE: ${VITE_API_BASE:-http://localhost:8080}
+    image: tilcer-auth-frontend:dev
+    container_name: tilcer-auth-frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  auth-data:

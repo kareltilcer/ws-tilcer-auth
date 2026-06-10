@@ -1,0 +1,1128 @@
+openapi: 3.1.0
+info:
+  title: Auth API
+  version: 0.3.0
+  description: >-
+    Central identity service for many sites under *.tilcer.cz. Manages user accounts
+    (superuser / multi_site / single_site) and issues/validates SITE-SCOPED JWTs
+    (15-min, HS256) plus long-term server-side sessions (cookie). Supports
+    email+password, TOTP 2FA, and Google OAuth sign-in. Authorization unit is the
+    (site, role) pair. Companion to PRD.md.
+servers:
+  - url: https://auth.tilcer.cz
+    description: Production (Coolify)
+
+tags:
+  - name: health
+    description: Liveness/readiness probes (baseline for every backend)
+  - name: auth
+    description: Public authentication (signup, login, OAuth, tokens, reset) — site-scoped
+  - name: me
+    description: Self-service (current user) — profile, password, 2FA, sessions
+  - name: admin-users
+    description: Superuser — user management & promotion
+  - name: admin-rbac
+    description: Superuser — sites, roles, and grants
+  - name: internal
+    description: BE→BE (service shared secret) — introspection & per-site user listing
+
+paths:
+  # ----------------------------------------------------------------- health
+  /healthz:
+    get:
+      tags: [health]
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process is up
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness probe (includes SQLite check)
+      security: []
+      responses:
+        "200":
+          description: Ready to serve traffic
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+        "503":
+          description: Not ready (e.g. DB unavailable)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  # ------------------------------------------------------------- public auth
+  /signup:
+    post:
+      tags: [auth]
+      summary: Self-service signup — creates a single_site account (FR-1)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SignupRequest" }
+      responses:
+        "201":
+          description: Account created; verification email sent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserPublic" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /verify-email:
+    post:
+      tags: [auth]
+      summary: Confirm email ownership (FR-2)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200": { description: Email verified; account active }
+        "410":
+          description: Invalid or expired token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /login:
+    post:
+      tags: [auth]
+      summary: Password login to a specific site (FR-3)
+      description: >-
+        Resolution: a global (multi_site/superuser) account by email first, else the
+        single_site account for (site, email). Returns an access token + session cookie,
+        UNLESS the account has TOTP enabled, in which case it returns an mfa challenge.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: Authenticated, or MFA required
+          headers:
+            Set-Cookie:
+              description: "session=<token>; HttpOnly; Secure; SameSite=Lax (only when no MFA required)"
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/TokenResponse"
+                  - $ref: "#/components/schemas/MfaChallenge"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: Account disabled, unverified, or multi_site without access to that site
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /login/mfa:
+    post:
+      tags: [auth]
+      summary: Complete a site-scoped login with a second factor (FR-5)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MfaVerifyRequest" }
+      responses:
+        "200":
+          description: Authenticated
+          headers:
+            Set-Cookie:
+              description: "session=<token>; HttpOnly; Secure; SameSite=Lax"
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /oauth/google/start:
+    get:
+      tags: [auth]
+      summary: Begin Google OAuth for a site (FR-7)
+      security: []
+      parameters:
+        - name: site
+          in: query
+          required: true
+          description: Target site key the user is signing in to.
+          schema: { type: string }
+        - name: redirect
+          in: query
+          required: false
+          description: Originating FE URL to return to (must be a *.tilcer.cz origin).
+          schema: { type: string, format: uri }
+      responses:
+        "302":
+          description: Redirect to Google consent screen
+          headers:
+            Location: { schema: { type: string } }
+
+  /oauth/google/callback:
+    get:
+      tags: [auth]
+      summary: Google OAuth callback (FR-7)
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema: { type: string }
+        - name: state
+          in: query
+          required: true
+          description: Signed single-use state carrying the target site + return URL.
+          schema: { type: string }
+      responses:
+        "302":
+          description: Session set; redirect back to originating FE
+          headers:
+            Set-Cookie:
+              description: "session=<token>; HttpOnly; Secure; SameSite=Lax"
+              schema: { type: string }
+            Location: { schema: { type: string } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "502":
+          description: Google token exchange failed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /password/reset-request:
+    post:
+      tags: [auth]
+      summary: Request a password reset (FR-10)
+      description: >-
+        Always returns 200 to avoid user enumeration. site is required: resolves to the global
+        account if the email is multi_site/superuser, else the single_site account for (site, email).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, site]
+              properties:
+                email: { type: string, format: email }
+                site: { type: string, description: "Target site key (required)." }
+      responses:
+        "200": { description: "If the email exists, a reset link was sent" }
+
+  /password/reset-confirm:
+    post:
+      tags: [auth]
+      summary: Set a new password from a reset token (FR-10)
+      description: Revokes all of that account's sessions on success.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, new_password]
+              properties:
+                token: { type: string }
+                new_password: { type: string, minLength: 12 }
+      responses:
+        "200": { description: Password updated; sessions revoked }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /token/refresh:
+    post:
+      tags: [auth]
+      summary: Mint a fresh site-scoped JWT from the session cookie (FR-8)
+      description: >-
+        Optional site selects the target (defaults to the login site). single_site users are
+        fixed to their site; multi_site/superuser may switch sites without re-login.
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                site: { type: string, description: Target site key }
+      responses:
+        "200":
+          description: New site-scoped access token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: User lacks access to the requested site
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /logout:
+    post:
+      tags: [auth]
+      summary: Revoke the current session and clear the cookie (FR-9)
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Logged out
+          headers:
+            Set-Cookie:
+              description: Clears the session cookie (Max-Age=0)
+              schema: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ----------------------------------------------------------------- self/me
+  /me:
+    get:
+      tags: [me]
+      summary: Get current user profile (FR-11)
+      responses:
+        "200":
+          description: Current user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    patch:
+      tags: [me]
+      summary: Update current user profile (FR-11)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: { type: string, minLength: 1, maxLength: 80 }
+                email: { type: string, format: email, description: Triggers re-verification + uniqueness re-check }
+      responses:
+        "200":
+          description: Updated profile
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserPublic" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /me/password:
+    post:
+      tags: [me]
+      summary: Change own password (FR-11)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 12 }
+      responses:
+        "200": { description: Password changed }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /me/totp/start:
+    post:
+      tags: [me]
+      summary: Begin TOTP enrollment (FR-4)
+      responses:
+        "200":
+          description: TOTP secret + provisioning URI for QR rendering
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TotpStartResponse" }
+        "400":
+          description: TOTP already enabled
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /me/totp/confirm:
+    post:
+      tags: [me]
+      summary: Confirm TOTP enrollment with a code (FR-4)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, pattern: "^[0-9]{6}$" }
+      responses:
+        "200":
+          description: TOTP enabled; backup codes returned once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [backup_codes]
+                properties:
+                  backup_codes:
+                    type: array
+                    items: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /me/totp/disable:
+    post:
+      tags: [me]
+      summary: Disable TOTP (FR-6)
+      description: Requires re-auth via current password or a valid TOTP code.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string }
+                code: { type: string, pattern: "^[0-9]{6}$" }
+      responses:
+        "200": { description: TOTP disabled }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /me/sessions:
+    get:
+      tags: [me]
+      summary: List own active sessions (FR-9)
+      responses:
+        "200":
+          description: Sessions
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /me/sessions/{id}:
+    delete:
+      tags: [me]
+      summary: Revoke one of own sessions (FR-9)
+      parameters:
+        - $ref: "#/components/parameters/IdPath"
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # -------------------------------------------------------------- admin users
+  /admin/users:
+    get:
+      tags: [admin-users]
+      summary: List users (FR-12)
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Sort"
+        - name: type
+          in: query
+          schema: { $ref: "#/components/schemas/UserType" }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/UserStatus" }
+        - name: site
+          in: query
+          description: Filter to users bound to / granted on this site key.
+          schema: { type: string }
+        - name: q
+          in: query
+          description: Email prefix search
+          schema: { type: string }
+      responses:
+        "200":
+          description: Paged users
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [admin-users]
+      summary: Create / provision a user of any type (FR-12)
+      description: single_site requires site_id. Either set a temp password or send an invite. Optional initial grants.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminCreateUser" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
+
+  /admin/users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    get:
+      tags: [admin-users]
+      summary: Get a user with grants (FR-12)
+      responses:
+        "200":
+          description: User detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [admin-users]
+      summary: Update a user — status / display name (FR-12)
+      description: Type changes go through /promote.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: { type: string }
+                status: { $ref: "#/components/schemas/UserStatus" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [admin-users]
+      summary: Delete a user (FR-12)
+      description: Soft-delete by default; hard delete with ?hard=true.
+      parameters:
+        - name: hard
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/users/{id}/promote:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    post:
+      tags: [admin-users]
+      summary: Change account type / promote (FR-18)
+      description: >-
+        Target multi_site/superuser requires the email to be globally free apart from this
+        account; if other accounts share it the request is blocked with a conflicts list.
+        Demotion to single_site requires a target site_id.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type: { $ref: "#/components/schemas/UserType" }
+                site_id: { type: string, format: uuid, description: Required when demoting to single_site }
+      responses:
+        "200":
+          description: Type changed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Email conflicts block the promotion
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PromotionConflict" }
+
+  /admin/users/{id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    post:
+      tags: [admin-rbac]
+      summary: Grant a (site, role) to a user (FR-15)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GrantRequest" }
+      responses:
+        "200": { description: Granted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+    delete:
+      tags: [admin-rbac]
+      summary: Revoke a (site, role) from a user (FR-15)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/GrantRequest" }
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ------------------------------------------------------------- admin sites
+  /admin/sites:
+    get:
+      tags: [admin-rbac]
+      summary: List sites (FR-13)
+      responses:
+        "200":
+          description: Sites
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Site" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [admin-rbac]
+      summary: Register a site; seeds default roles (FR-13)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SiteInput" }
+      responses:
+        "201":
+          description: Created (with seeded default roles)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Site" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /admin/sites/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    patch:
+      tags: [admin-rbac]
+      summary: Update a site (FR-13)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SiteUpdate" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Site" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [admin-rbac]
+      summary: Delete a site — only when empty (FR-13)
+      description: Blocked with 409 while any single_site users or grants still reference the site.
+      responses:
+        "204": { description: Deleted (site had no users or grants; its roles were removed with it) }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Site is not empty (single_site users or grants remain)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SiteNotEmpty" }
+
+  /admin/sites/{id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    get:
+      tags: [admin-rbac]
+      summary: List a site's roles (FR-14)
+      responses:
+        "200":
+          description: Roles
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Role" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [admin-rbac]
+      summary: Add a role to a site (FR-14)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RoleInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Role" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /admin/roles/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    patch:
+      tags: [admin-rbac]
+      summary: Update a role (FR-14)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RoleInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Role" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [admin-rbac]
+      summary: Delete a role (FR-14)
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # -------------------------------------------------------------- BE→BE
+  /introspect:
+    post:
+      tags: [internal]
+      summary: Validate a JWT and return site-scoped claims (FR-16)
+      description: BE→BE only. Lets a backend verify a token without holding the signing secret.
+      security:
+        - serviceSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200":
+          description: Introspection result (active=false for invalid/expired tokens)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IntrospectResponse" }
+        "401":
+          description: Missing or invalid service secret
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /internal/sites/{key}/users:
+    parameters:
+      - name: key
+        in: path
+        required: true
+        description: Site key.
+        schema: { type: string }
+    get:
+      tags: [internal]
+      summary: List all users relevant to a site (FR-17)
+      description: >-
+        BE→BE only. Returns single_site users bound to the site, multi_site users with a
+        grant on it, and (unless excluded) all superusers — each with their roles on this site.
+      security:
+        - serviceSecret: []
+      parameters:
+        - name: include_superusers
+          in: query
+          schema: { type: boolean, default: true }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Paged users relevant to the site
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SiteUserPage" }
+        "401":
+          description: Missing or invalid service secret
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+# ============================================================ components
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-term, site-scoped FE→BE auth, 15-minute expiry (HS256).
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: session
+      description: Long-term FE→BE auth (server-side session).
+    serviceSecret:
+      type: apiKey
+      in: header
+      name: X-Service-Secret
+      description: BE→BE shared secret.
+
+  parameters:
+    IdPath:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque cursor (UUIDv7) from a previous page.
+      schema: { type: string }
+    Sort:
+      name: sort
+      in: query
+      description: Whitelisted sort field, optionally prefixed with '-' for descending.
+      schema: { type: string, examples: ["-created_at", "email"] }
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Authenticated but not permitted (e.g. not a superuser)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: Conflict (e.g. email uniqueness or duplicate key)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Validation:
+      description: Input validation failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RateLimited:
+      description: Too many requests
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ok] }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        detail: { type: string }
+
+    UserType:
+      type: string
+      enum: [superuser, multi_site, single_site]
+    UserStatus:
+      type: string
+      enum: [pending_verification, active, disabled, deleted]
+
+    SignupRequest:
+      type: object
+      required: [site, email, password, display_name]
+      properties:
+        site: { type: string, description: Target site key (or id) }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 12 }
+        display_name: { type: string, minLength: 1, maxLength: 80 }
+
+    LoginRequest:
+      type: object
+      required: [site, email, password]
+      properties:
+        site: { type: string, description: Target site key (or id) }
+        email: { type: string, format: email }
+        password: { type: string }
+
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in, site]
+      properties:
+        access_token: { type: string, description: Site-scoped HS256 JWT }
+        token_type: { type: string, enum: [Bearer] }
+        expires_in: { type: integer, description: Seconds until expiry, example: 900 }
+        site: { type: string, description: Site key this token is scoped to }
+
+    MfaChallenge:
+      type: object
+      required: [mfa_required, mfa_token]
+      properties:
+        mfa_required: { type: boolean, enum: [true] }
+        mfa_token: { type: string, description: Single-use, short-lived (~5 min), bound to the login's site }
+
+    MfaVerifyRequest:
+      type: object
+      required: [mfa_token]
+      properties:
+        mfa_token: { type: string }
+        code: { type: string, pattern: "^[0-9]{6}$", description: TOTP code }
+        backup_code: { type: string, description: One-time backup code (alternative to code) }
+
+    TotpStartResponse:
+      type: object
+      required: [secret, otpauth_uri]
+      properties:
+        secret: { type: string, description: Base32 TOTP secret }
+        otpauth_uri: { type: string, description: "otpauth://totp/... URI for QR" }
+
+    UserPublic:
+      type: object
+      required: [id, email, email_verified, display_name, type, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        email_verified: { type: boolean }
+        display_name: { type: string }
+        type: { $ref: "#/components/schemas/UserType" }
+        site_id: { type: string, format: uuid, nullable: true, description: Set iff type=single_site }
+        site_key: { type: string, nullable: true, description: Human-readable key of the bound site; set iff type=single_site }
+        status: { $ref: "#/components/schemas/UserStatus" }
+        totp_enabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    UserDetail:
+      allOf:
+        - $ref: "#/components/schemas/UserPublic"
+        - type: object
+          properties:
+            roles:
+              description: Per-site role grants, keyed by site key.
+              type: object
+              additionalProperties:
+                type: array
+                items: { type: string }
+              examples:
+                - { blog: ["admin"], notes: ["reader"] }
+
+    UserPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/UserPublic" }
+        next_cursor: { type: string, nullable: true }
+
+    SiteUser:
+      type: object
+      required: [user, roles]
+      properties:
+        user: { $ref: "#/components/schemas/UserPublic" }
+        roles:
+          type: array
+          description: This user's roles on the requested site (["*"] for superusers).
+          items: { type: string }
+
+    SiteUserPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/SiteUser" }
+        next_cursor: { type: string, nullable: true }
+
+    AdminCreateUser:
+      type: object
+      required: [email, display_name, type]
+      properties:
+        email: { type: string, format: email }
+        display_name: { type: string }
+        type: { $ref: "#/components/schemas/UserType" }
+        site_id: { type: string, format: uuid, description: Required when type=single_site }
+        password: { type: string, minLength: 12, description: Set a temp password instead of inviting }
+        send_invite: { type: boolean, default: true, description: Email an invite (set-password) link }
+        grants:
+          type: array
+          items: { $ref: "#/components/schemas/GrantRequest" }
+
+    GrantRequest:
+      type: object
+      description: Identify a role by id, or by (site_key, role_key).
+      properties:
+        role_id: { type: string, format: uuid }
+        site_key: { type: string }
+        role_key: { type: string }
+      anyOf:
+        - required: [role_id]
+        - required: [site_key, role_key]
+
+    PromotionConflict:
+      type: object
+      required: [error, conflicts]
+      properties:
+        error: { type: string, example: email_in_use }
+        detail: { type: string }
+        conflicts:
+          type: array
+          description: Other accounts sharing the email that must be resolved first.
+          items: { $ref: "#/components/schemas/UserPublic" }
+
+    SiteNotEmpty:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, example: site_not_empty }
+        detail: { type: string }
+        user_count: { type: integer, description: single_site users still bound to the site }
+        grant_count: { type: integer, description: role grants still referencing the site }
+
+    Site:
+      type: object
+      required: [id, key, name, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        key: { type: string, pattern: "^[a-z0-9-]+$" }
+        name: { type: string }
+        description: { type: string }
+        created_at: { type: string, format: date-time }
+
+    SiteInput:
+      type: object
+      required: [key, name]
+      properties:
+        key: { type: string, pattern: "^[a-z0-9-]+$" }
+        name: { type: string }
+        description: { type: string }
+        default_roles:
+          type: array
+          description: Override the default role template seeded at creation (e.g. ["admin","editor","reader"]).
+          items: { type: string, pattern: "^[a-z0-9-]+$" }
+
+    SiteUpdate:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+
+    Role:
+      type: object
+      required: [id, site_id, key, name, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        site_id: { type: string, format: uuid }
+        key: { type: string, pattern: "^[a-z0-9-]+$" }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+
+    RoleInput:
+      type: object
+      required: [key, name]
+      properties:
+        key: { type: string, pattern: "^[a-z0-9-]+$" }
+        name: { type: string }
+
+    Session:
+      type: object
+      required: [id, created_at, last_seen_at, current]
+      properties:
+        id: { type: string, format: uuid }
+        user_agent: { type: string }
+        ip: { type: string }
+        last_site: { type: string, nullable: true, description: Last site a token was minted for }
+        created_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        current: { type: boolean, description: True for the session making this request }
+
+    IntrospectResponse:
+      type: object
+      required: [active]
+      properties:
+        active: { type: boolean }
+        sub: { type: string, format: uuid }
+        email: { type: string, format: email }
+        type: { $ref: "#/components/schemas/UserType" }
+        site: { type: string, description: Site key the token is scoped to }
+        roles:
+          type: array
+          description: Roles on the scoped site (["*"] for superusers).
+          items: { type: string }
+        exp: { type: integer, description: Expiry (epoch seconds) }
+
+# Default auth for service endpoints (override per-path; public/health set security: []).
+security:
+  - bearerAuth: []

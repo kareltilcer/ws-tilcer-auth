@@ -1,0 +1,189 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// Config is the typed view of process env per PRD §9.
+// Values are validated at Load time; the process exits if required vars are missing
+// or malformed so misconfiguration never reaches request handlers.
+type Config struct {
+	// Listener
+	Addr string // default ":8080"
+
+	// Identity / signing
+	JWTSecret       []byte
+	ServiceSecret   string
+	TOTPEncKey      []byte // 32 bytes for AES-GCM
+	BaseURL         string // e.g. https://auth.tilcer.cz; used for `iss` and OAuth redirect
+	AllowedOrigins  []string
+	SessionTTLDays  int
+	JWTAccessTTLSec int // fixed 900 (15 min) per PRD; kept tunable for tests
+
+	// Storage
+	DBPath string
+
+	// Bootstrap
+	BootstrapEmail    string
+	BootstrapPassword string
+
+	// Defaults
+	DefaultRoles []string // applied when a new site has no override
+
+	// Argon2id parameters (tunable per droplet)
+	ArgonMemoryKiB uint32
+	ArgonTime      uint32
+	ArgonThreads   uint8
+
+	// Mail
+	ResendAPIKey string
+	MailFrom     string
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUser     string
+	SMTPPass     string
+	SMTPFrom     string
+
+	// OAuth
+	GoogleOAuthClientID     string
+	GoogleOAuthClientSecret string
+
+	// Litestream
+	LitestreamConfigPath string // optional; if set we attempt restore-if-replica-exists
+
+	// Dev
+	DevSeed bool // gates non-prod sample data (HANDOFF "Local-dev seed data")
+
+	// Proxy / network
+	// TrustForwardedFor enables reading X-Forwarded-For / X-Real-IP for the
+	// client-IP used by rate limiters and request logs. Leave OFF unless the
+	// auth service is exclusively reachable through a trusted L7 proxy that
+	// strips/overwrites these headers from clients — otherwise any caller can
+	// spoof the IP and bypass IP-based rate limits.
+	TrustForwardedFor bool
+
+	// Per-identity rate limits (PRD §8). 0 = disabled (used by tests).
+	// Windows are fixed to PRD numbers; tune the event count via env.
+	RateLoginEmailEvents int //  AUTH_RATELIMIT_LOGIN_EMAIL  default 5  / 15 min
+	RateResetEmailEvents int //  AUTH_RATELIMIT_RESET_EMAIL  default 3  / 1 hour
+	RateMfaUserEvents    int //  AUTH_RATELIMIT_MFA_USER     default 10 / 15 min
+}
+
+// Load reads Config from the process environment. Required vars produce errors.
+func Load() (*Config, error) {
+	c := &Config{
+		Addr:                    envDefault("AUTH_ADDR", ":8080"),
+		BaseURL:                 strings.TrimRight(envDefault("AUTH_BASE_URL", ""), "/"),
+		AllowedOrigins:          splitCSV(os.Getenv("AUTH_ALLOWED_ORIGINS")),
+		DBPath:                  os.Getenv("AUTH_DB_PATH"),
+		BootstrapEmail:          strings.ToLower(strings.TrimSpace(os.Getenv("AUTH_BOOTSTRAP_EMAIL"))),
+		BootstrapPassword:       os.Getenv("AUTH_BOOTSTRAP_PASSWORD"),
+		DefaultRoles:            splitCSV(envDefault("AUTH_DEFAULT_ROLES", "admin,editor,reader")),
+		SessionTTLDays:          envInt("AUTH_SESSION_TTL_DAYS", 90),
+		JWTAccessTTLSec:         envInt("AUTH_JWT_ACCESS_TTL_SECONDS", 900),
+		ArgonMemoryKiB:          uint32(envInt("AUTH_ARGON2_MEMORY_KIB", 65536)),
+		ArgonTime:               uint32(envInt("AUTH_ARGON2_ITERATIONS", 3)),
+		ArgonThreads:            uint8(envInt("AUTH_ARGON2_PARALLELISM", 2)),
+		ResendAPIKey:            os.Getenv("RESEND_API_KEY"),
+		MailFrom:                envDefault("MAIL_FROM", "auth@tilcer.cz"),
+		SMTPHost:                os.Getenv("SMTP_HOST"),
+		SMTPPort:                envInt("SMTP_PORT", 0),
+		SMTPUser:                os.Getenv("SMTP_USER"),
+		SMTPPass:                os.Getenv("SMTP_PASS"),
+		SMTPFrom:                os.Getenv("SMTP_FROM"),
+		GoogleOAuthClientID:     os.Getenv("GOOGLE_OAUTH_CLIENT_ID"),
+		GoogleOAuthClientSecret: os.Getenv("GOOGLE_OAUTH_CLIENT_SECRET"),
+		LitestreamConfigPath:    os.Getenv("LITESTREAM_CONFIG"),
+		DevSeed:                 envBool("AUTH_DEV_SEED", false),
+		TrustForwardedFor:       envBool("AUTH_TRUST_FORWARDED_FOR", false),
+		RateLoginEmailEvents:    envInt("AUTH_RATELIMIT_LOGIN_EMAIL", 5),
+		RateResetEmailEvents:    envInt("AUTH_RATELIMIT_RESET_EMAIL", 3),
+		RateMfaUserEvents:       envInt("AUTH_RATELIMIT_MFA_USER", 10),
+	}
+
+	jwtSecret := os.Getenv("AUTH_JWT_SECRET")
+	if len(jwtSecret) < 32 {
+		return nil, errors.New("AUTH_JWT_SECRET must be at least 32 bytes")
+	}
+	c.JWTSecret = []byte(jwtSecret)
+
+	svcSecret := os.Getenv("AUTH_SERVICE_SECRET")
+	if len(svcSecret) < 16 {
+		return nil, errors.New("AUTH_SERVICE_SECRET must be at least 16 bytes")
+	}
+	c.ServiceSecret = svcSecret
+
+	totpKey := os.Getenv("AUTH_TOTP_ENC_KEY")
+	if len(totpKey) < 32 {
+		return nil, errors.New("AUTH_TOTP_ENC_KEY must be at least 32 bytes")
+	}
+	// AES-GCM wants exactly 32 bytes for AES-256; trim or reject longer.
+	c.TOTPEncKey = []byte(totpKey)[:32]
+
+	if c.DBPath == "" {
+		return nil, errors.New("AUTH_DB_PATH is required")
+	}
+	if c.BaseURL == "" {
+		return nil, errors.New("AUTH_BASE_URL is required")
+	}
+	if len(c.AllowedOrigins) == 0 {
+		return nil, errors.New("AUTH_ALLOWED_ORIGINS is required (comma-separated)")
+	}
+	if len(c.DefaultRoles) == 0 {
+		return nil, errors.New("AUTH_DEFAULT_ROLES must not be empty")
+	}
+
+	return c, nil
+}
+
+func envDefault(key, fallback string) string {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		b, err := strconv.ParseBool(v)
+		if err == nil {
+			return b
+		}
+	}
+	return fallback
+}
+
+func splitCSV(s string) []string {
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// String redacts secrets for logging.
+func (c *Config) String() string {
+	return fmt.Sprintf("Config{Addr:%s BaseURL:%s Origins:%v DB:%s Argon:{m:%d t:%d p:%d} Mail:{resend:%t smtp:%s:%d} OAuth:{google:%t} SessionTTLd:%d DevSeed:%t}",
+		c.Addr, c.BaseURL, c.AllowedOrigins, c.DBPath, c.ArgonMemoryKiB, c.ArgonTime, c.ArgonThreads,
+		c.ResendAPIKey != "", c.SMTPHost, c.SMTPPort, c.GoogleOAuthClientID != "", c.SessionTTLDays, c.DevSeed)
+}

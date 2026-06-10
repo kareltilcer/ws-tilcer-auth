@@ -1,0 +1,12 @@
+# Litestream replicates AUTH_DB_PATH to a Cloudflare R2 bucket under the auth/ prefix.
+# All sensitive values are env-substituted from Coolify.
+dbs:
+  - path: ${AUTH_DB_PATH}
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_BUCKET}
+        path: auth
+        region: auto
+        endpoint: ${LITESTREAM_ENDPOINT}
+        access-key-id: ${LITESTREAM_ACCESS_KEY_ID}
+        secret-access-key: ${LITESTREAM_SECRET_ACCESS_KEY}

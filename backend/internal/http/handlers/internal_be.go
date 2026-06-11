@@ -7,7 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	authjwt "github.com/tilcer/auth/backend/internal/auth/jwt"
+	authmw "github.com/tilcer/auth/backend/internal/http/middleware"
 	"github.com/tilcer/auth/backend/internal/http/respond"
 	"github.com/tilcer/auth/backend/internal/sites"
 	"github.com/tilcer/auth/backend/internal/users"
@@ -15,29 +15,32 @@ import (
 
 type introspectReq struct {
 	Token string `json:"token"`
-	// Site, when set, asks the auth service to enforce aud == site so that a
-	// token minted for another site cannot be accepted by this BE.
+	// Site is accepted but advisory only — VerifyForSite always enforces
+	// aud == caller's bound site, so a foreign-site token always returns
+	// active:false regardless of what the body claims.
 	Site string `json:"site,omitempty"`
 }
 
-// Introspect implements POST /introspect (FR-16). Service-secret gated by middleware.
-// Invalid/expired/wrong-audience JWTs return {active:false} (200); bad service
-// secret is 401 via mw.
+// Introspect implements POST /introspect (FR-16). Service-client gated by
+// middleware (V2). Invalid/expired/wrong-audience JWTs return {active:false}
+// (200); bad service secret is 401 via mw. The caller's bound site narrows the
+// scope: a token minted for another site is reported as inactive so a leaked
+// client secret can't observe foreign-site identities (PRD §3.5).
 func (h *Deps) Introspect(w http.ResponseWriter, r *http.Request) {
 	var req introspectReq
 	if err := decodeJSON(r, &req); err != nil || req.Token == "" {
 		respond.WriteJSON(w, http.StatusOK, map[string]any{"active": false})
 		return
 	}
-	var (
-		claims *authjwt.Claims
-		err    error
-	)
-	if req.Site != "" {
-		claims, err = h.JWTSigner.VerifyForSite(req.Token, req.Site)
-	} else {
-		claims, err = h.JWTSigner.Verify(req.Token)
+	client := authmw.ServiceClientFromCtx(r.Context())
+	if client == nil {
+		respond.WriteJSON(w, http.StatusOK, map[string]any{"active": false})
+		return
 	}
+	// The caller-bound site is authoritative. VerifyForSite rejects any token
+	// whose aud differs from client.SiteKey, so body.Site cannot widen access
+	// and is not consulted here.
+	claims, err := h.JWTSigner.VerifyForSite(req.Token, client.SiteKey)
 	if err != nil {
 		respond.WriteJSON(w, http.StatusOK, map[string]any{"active": false})
 		return
@@ -66,6 +69,13 @@ func (h *Deps) Introspect(w http.ResponseWriter, r *http.Request) {
 // Each row carries the user's roles[] on this site (["*"] for superusers).
 func (h *Deps) InternalSiteUsers(w http.ResponseWriter, r *http.Request) {
 	siteKey := chi.URLParam(r, "key")
+	client := authmw.ServiceClientFromCtx(r.Context())
+	// V2 (PRD §3.5): callers may only list their bound site. Foreign keys are
+	// rejected before the DB lookup so a probe can't enumerate which sites exist.
+	if client == nil || siteKey != client.SiteKey {
+		respond.Forbidden(w, "site != caller's bound site")
+		return
+	}
 	site, err := sites.FindByKey(r.Context(), h.DB, siteKey)
 	if err != nil {
 		respond.NotFound(w, "unknown site")
@@ -138,7 +148,12 @@ func (h *Deps) InternalSiteUsers(w http.ResponseWriter, r *http.Request) {
 		if u.Type == users.Superuser {
 			roleKeys = []string{"*"}
 		} else {
-			if got, _ := users.RolesOnSite(r.Context(), h.DB, u.ID, site.ID); got != nil {
+			got, err := users.RolesOnSite(r.Context(), h.DB, u.ID, site.ID)
+			if err != nil {
+				respond.Internal(w, "roles lookup")
+				return
+			}
+			if got != nil {
 				roleKeys = got
 			}
 		}

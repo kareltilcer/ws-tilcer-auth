@@ -8,6 +8,7 @@ import { Security } from './routes/self/Security';
 import { Sessions } from './routes/self/Sessions';
 import { AdminUsers } from './routes/admin/Users';
 import { AdminSites } from './routes/admin/Sites';
+import { AdminServiceClients } from './routes/admin/ServiceClients';
 import { AdminUserDetail } from './routes/admin/UserDetail';
 
 function Nav() {
@@ -21,6 +22,7 @@ function Nav() {
       {me?.type === 'superuser' && <>
         <Link to="/admin/users">users</Link>
         <Link to="/admin/sites">sites</Link>
+        <Link to="/admin/service-clients">service clients</Link>
       </>}
       <span className="spacer" />
       {me && (
@@ -63,6 +65,7 @@ export function App() {
         <Route path="/admin/users" element={<RequireAuth><RequireSuper><AdminUsers /></RequireSuper></RequireAuth>} />
         <Route path="/admin/users/:id" element={<RequireAuth><RequireSuper><AdminUserDetail /></RequireSuper></RequireAuth>} />
         <Route path="/admin/sites" element={<RequireAuth><RequireSuper><AdminSites /></RequireSuper></RequireAuth>} />
+        <Route path="/admin/service-clients" element={<RequireAuth><RequireSuper><AdminServiceClients /></RequireSuper></RequireAuth>} />
         <Route path="*" element={loading ? <p className="muted">loading…</p> : <Navigate to={bearer ? '/me' : '/login'} replace />} />
       </Routes>
     </div>

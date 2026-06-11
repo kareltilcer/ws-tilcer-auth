@@ -31,6 +31,7 @@ import (
 	httpx "github.com/tilcer/auth/backend/internal/http"
 	"github.com/tilcer/auth/backend/internal/ids"
 	"github.com/tilcer/auth/backend/internal/mail"
+	"github.com/tilcer/auth/backend/internal/serviceclients"
 	"github.com/tilcer/auth/backend/internal/sites"
 	"github.com/tilcer/auth/backend/internal/users"
 )
@@ -61,7 +62,9 @@ func TestOpenAPIConformance(t *testing.T) {
 		validateBody bool // many endpoints return empty bodies; only check JSON-bearing ones
 	}
 
-	access := "" // populated after /login
+	access := ""        // populated after /login
+	serviceSecret := "" // V2: populated when the blog service client is seeded below
+	writerID := ""      // V2: populated after the writer single_site user is seeded
 
 	steps := []step{
 		{
@@ -146,7 +149,7 @@ func TestOpenAPIConformance(t *testing.T) {
 			name: "POST /introspect (BE→BE)",
 			req: func(*testing.T) *http.Request {
 				r := mustReq(t, "POST", "/introspect", map[string]any{"token": "nope"})
-				r.Header.Set("X-Service-Secret", srv.cfg.ServiceSecret)
+				r.Header.Set("X-Service-Secret", serviceSecret)
 				return r
 			},
 			expect: 200, validateBody: true,
@@ -158,11 +161,133 @@ func TestOpenAPIConformance(t *testing.T) {
 			},
 			expect: 401, validateBody: true,
 		},
+
+		// ---- V2 BE→BE login (FR-21) ----
+		{
+			name: "POST /internal/login (200 happy)",
+			req: func(*testing.T) *http.Request {
+				r := mustReq(t, "POST", "/internal/login", map[string]any{
+					"email": "writer@example.com", "password": "correct-horse-battery",
+				})
+				r.Header.Set("X-Service-Secret", serviceSecret)
+				return r
+			},
+			expect: 200, validateBody: true,
+		},
+		{
+			name: "POST /internal/login 401 bad password",
+			req: func(*testing.T) *http.Request {
+				r := mustReq(t, "POST", "/internal/login", map[string]any{
+					"email": "writer@example.com", "password": "bad",
+				})
+				r.Header.Set("X-Service-Secret", serviceSecret)
+				return r
+			},
+			expect: 401, validateBody: true,
+		},
+		{
+			name: "POST /internal/login 403 body.site != caller's bound site",
+			req: func(*testing.T) *http.Request {
+				r := mustReq(t, "POST", "/internal/login", map[string]any{
+					"email": "writer@example.com", "password": "correct-horse-battery",
+					"site": "notes",
+				})
+				r.Header.Set("X-Service-Secret", serviceSecret)
+				return r
+			},
+			expect: 403, validateBody: true,
+		},
+		{
+			name: "POST /internal/login/mfa 401 invalid challenge",
+			req: func(*testing.T) *http.Request {
+				r := mustReq(t, "POST", "/internal/login/mfa", map[string]any{
+					"mfa_token": "nope", "code": "123456",
+				})
+				r.Header.Set("X-Service-Secret", serviceSecret)
+				return r
+			},
+			expect: 401, validateBody: true,
+		},
+
+		// ---- V2 BE→BE token mint (FR-22) ----
+		{
+			name: "POST /internal/token/mint (200 happy)",
+			req: func(t *testing.T) *http.Request {
+				if writerID == "" {
+					t.Skip("writer id not captured")
+				}
+				r := mustReq(t, "POST", "/internal/token/mint", map[string]any{
+					"user_id": writerID, "site": "blog",
+				})
+				r.Header.Set("X-Service-Secret", serviceSecret)
+				return r
+			},
+			expect: 200, validateBody: true,
+		},
+		{
+			name: "POST /internal/token/mint 404 unknown user",
+			req: func(*testing.T) *http.Request {
+				r := mustReq(t, "POST", "/internal/token/mint", map[string]any{
+					"user_id": "00000000-0000-0000-0000-000000000000",
+					"site":    "blog",
+				})
+				r.Header.Set("X-Service-Secret", serviceSecret)
+				return r
+			},
+			expect: 404, validateBody: true,
+		},
+		{
+			name: "POST /internal/token/mint 403 body.site != caller's bound site",
+			req: func(t *testing.T) *http.Request {
+				if writerID == "" {
+					t.Skip("writer id not captured")
+				}
+				r := mustReq(t, "POST", "/internal/token/mint", map[string]any{
+					"user_id": writerID, "site": "notes",
+				})
+				r.Header.Set("X-Service-Secret", serviceSecret)
+				return r
+			},
+			expect: 403, validateBody: true,
+		},
+
+		// ---- V2 admin service-client registry (FR-20) ----
+		// 403 via the existing non-superuser bearer is the cheapest spec-shape
+		// check for these admin routes; the 200/201/204/409 paths are exercised
+		// in internal_v2_test.go::TestAdminServiceClients_CRUD.
+		{
+			name: "GET /admin/service-clients 403 (non-superuser bearer)",
+			req: func(t *testing.T) *http.Request {
+				if access == "" {
+					t.Skip("no access token captured yet")
+				}
+				r := mustReq(t, "GET", "/admin/service-clients", nil)
+				r.Header.Set("Authorization", "Bearer "+access)
+				return r
+			},
+			expect: 403, validateBody: true,
+		},
+		{
+			name: "POST /admin/service-clients 403 (non-superuser bearer)",
+			req: func(t *testing.T) *http.Request {
+				if access == "" {
+					t.Skip("no access token captured yet")
+				}
+				r := mustReq(t, "POST", "/admin/service-clients", map[string]any{
+					"key": "xyz", "name": "Xyz", "site_key": "blog",
+				})
+				r.Header.Set("Authorization", "Bearer "+access)
+				return r
+			},
+			expect: 403, validateBody: true,
+		},
 	}
 
 	// First seed: an active single_site user on a blog site.
-	srv.seedSite("blog", "Blog")
-	srv.seedUser("writer@example.com", "correct-horse-battery", users.SingleSite, "blog", users.StatusActive, true)
+	blogSite := srv.seedSite("blog", "Blog")
+	writerID = srv.seedUser("writer@example.com", "correct-horse-battery", users.SingleSite, "blog", users.StatusActive, true)
+	// V2: BE→BE callers authenticate as a service client bound to a site.
+	serviceSecret = srv.seedServiceClient("blog", blogSite.ID)
 
 	for _, s := range steps {
 		t.Run(s.name, func(t *testing.T) {
@@ -261,7 +386,6 @@ func newServer(t *testing.T) *server {
 	cfg := &config.Config{
 		Addr:            ":0",
 		JWTSecret:       []byte("test-jwt-secret-32-bytes-padding!"),
-		ServiceSecret:   "test-service-secret-16+",
 		TOTPEncKey:      []byte("test-totp-aesgcm-key-32-bytes!!!"),
 		BaseURL:         "http://test",
 		AllowedOrigins:  []string{"http://test"},
@@ -292,7 +416,25 @@ func (s *server) seedSite(key, name string) *sites.Site {
 	return site
 }
 
-func (s *server) seedUser(email, pw string, typ users.Type, siteKey string, status users.Status, verified bool) {
+// seedServiceClient creates a BE→BE client bound to siteID and returns the
+// plaintext secret (which only exists at creation time per FR-20).
+func (s *server) seedServiceClient(key, siteID string) string {
+	s.t.Helper()
+	_, secret, err := serviceclients.Create(context.Background(), s.db, serviceclients.CreateInput{
+		Key:    key,
+		Name:   key,
+		SiteID: siteID,
+	})
+	if err != nil {
+		s.t.Fatalf("seed service client: %v", err)
+	}
+	return secret
+}
+
+// seedUser inserts a user and returns its UUID — the V2 BE→BE conformance
+// steps need the id to drive /internal/token/mint without a second DB lookup
+// in the test body.
+func (s *server) seedUser(email, pw string, typ users.Type, siteKey string, status users.Status, verified bool) string {
 	s.t.Helper()
 	hash, err := s.hasher.Encode(pw)
 	if err != nil {
@@ -312,12 +454,14 @@ func (s *server) seedUser(email, pw string, typ users.Type, siteKey string, stat
 	if verified {
 		v = 1
 	}
+	id := ids.New()
 	if _, err := s.db.Exec(`
 		INSERT INTO users (id, email, email_verified, password_hash, display_name, type, site_id, status)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		ids.New(), strings.ToLower(email), v, hash, "Test User", typ, siteID, status); err != nil {
+		id, strings.ToLower(email), v, hash, "Test User", typ, siteID, status); err != nil {
 		s.t.Fatalf("seed user: %v", err)
 	}
+	return id
 }
 
 // --- spec loading + helpers ------------------------------------------------

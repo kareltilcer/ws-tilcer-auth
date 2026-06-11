@@ -160,17 +160,14 @@ func (h *Deps) resolveLogin(r *http.Request, site *sites.Site, email string) (*u
 	return nil, false, err
 }
 
-// completeLogin issues the session cookie + JWT, used by both Login and the MFA path.
-func (h *Deps) completeLogin(w http.ResponseWriter, r *http.Request, u *users.User, siteID, siteKey string) {
-	_, plainSession, err := h.Sessions.Create(r.Context(), u.ID, r.UserAgent(), authmw.IPKey(r), siteID)
-	if err != nil {
-		respond.Internal(w, "session create")
-		return
-	}
+// mintForUser computes roles + signs the site-scoped JWT for (u, site). On any
+// error it writes the 5xx response and returns ok=false so the caller bails
+// without touching cookies, the session table, or the audit log.
+func (h *Deps) mintForUser(w http.ResponseWriter, r *http.Request, u *users.User, siteID, siteKey string) (string, bool) {
 	roles, err := h.rolesForToken(r, u, siteID)
 	if err != nil {
 		respond.Internal(w, "roles lookup")
-		return
+		return "", false
 	}
 	jwtStr, _, err := h.JWTSigner.Mint(authjwt.MintInput{
 		UserID:      u.ID,
@@ -182,12 +179,55 @@ func (h *Deps) completeLogin(w http.ResponseWriter, r *http.Request, u *users.Us
 	})
 	if err != nil {
 		respond.Internal(w, "jwt mint")
+		return "", false
+	}
+	return jwtStr, true
+}
+
+// completeLogin issues the session cookie + JWT, used by both Login and the
+// MFA path. JWT mint happens BEFORE the cookie is written so a roles-lookup or
+// mint failure returns a clean 5xx rather than a 5xx with a stray Set-Cookie
+// (the response body has no access_token but the browser would still hold a
+// valid session). Session insert is the last fallible step before respond.
+func (h *Deps) completeLogin(w http.ResponseWriter, r *http.Request, u *users.User, siteID, siteKey string) {
+	jwtStr, ok := h.mintForUser(w, r, u, siteID, siteKey)
+	if !ok {
+		return
+	}
+	_, plainSession, err := h.Sessions.Create(r.Context(), u.ID, r.UserAgent(), authmw.IPKey(r), siteID)
+	if err != nil {
+		respond.Internal(w, "session create")
 		return
 	}
 	setSessionCookie(w, plainSession, h.Sessions.TTL())
 	_ = audit.Log(r.Context(), h.DB, u.ID, "auth.login_success", u.ID, map[string]any{
-		"site": siteKey, "type": string(u.Type),
+		"site": siteKey, "type": string(u.Type), "via": "interactive",
 	})
+	respond.WriteJSON(w, http.StatusOK, tokenResponse{
+		AccessToken: jwtStr,
+		TokenType:   "Bearer",
+		ExpiresIn:   int(h.JWTSigner.AccessTTL().Seconds()),
+		Site:        siteKey,
+	})
+}
+
+// completeLoginNoSession mints + returns the site-scoped JWT WITHOUT touching
+// the session cookie. Used by the V2 BE→BE flows (/internal/login + /internal/
+// login/mfa) where the consumer owns its own session lifecycle. The `via`
+// label distinguishes the audit row source ("service" for Mode B).
+func (h *Deps) completeLoginNoSession(w http.ResponseWriter, r *http.Request, u *users.User, siteID, siteKey, via string) {
+	jwtStr, ok := h.mintForUser(w, r, u, siteID, siteKey)
+	if !ok {
+		return
+	}
+	meta := map[string]any{"site": siteKey, "type": string(u.Type)}
+	if via != "" {
+		meta["via"] = via
+		if client := authmw.ServiceClientFromCtx(r.Context()); client != nil {
+			meta["client"] = client.Key
+		}
+	}
+	_ = audit.Log(r.Context(), h.DB, u.ID, "auth.login_success", u.ID, meta)
 	respond.WriteJSON(w, http.StatusOK, tokenResponse{
 		AccessToken: jwtStr,
 		TokenType:   "Bearer",

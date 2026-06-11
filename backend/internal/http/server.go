@@ -45,7 +45,7 @@ func NewRouter(d *Deps) http.Handler {
 	// bucket, and an attacker spoofing email still hits the per-IP one. Each
 	// is config-gated so AUTH_RATELIMIT_*=0 (or absent test-fixture value)
 	// nils out the limiter; the handler helpers treat nil as "no limit".
-	var rlLoginEmail, rlResetEmail, rlMfaUser *ratelimit.Limiter
+	var rlLoginEmail, rlResetEmail, rlMfaUser, rlInternalLogin *ratelimit.Limiter
 	if d.Cfg.RateLoginEmailEvents > 0 {
 		rlLoginEmail = ratelimit.New(ratelimit.Spec{Events: d.Cfg.RateLoginEmailEvents, Window: 15 * time.Minute})
 	}
@@ -55,19 +55,23 @@ func NewRouter(d *Deps) http.Handler {
 	if d.Cfg.RateMfaUserEvents > 0 {
 		rlMfaUser = ratelimit.New(ratelimit.Spec{Events: d.Cfg.RateMfaUserEvents, Window: 15 * time.Minute})
 	}
+	if d.Cfg.RateInternalLoginEvents > 0 {
+		rlInternalLogin = ratelimit.New(ratelimit.Spec{Events: d.Cfg.RateInternalLoginEvents, Window: 15 * time.Minute})
+	}
 
 	hd := &handlers.Deps{
-		Cfg:            d.Cfg,
-		DB:             d.DB,
-		Logger:         d.Logger,
-		Hasher:         d.Hasher,
-		JWTSigner:      d.JWTSigner,
-		Sessions:       d.Sessions,
-		MFA:            d.MFA,
-		Mailer:         d.Mailer,
-		RateLoginEmail: rlLoginEmail,
-		RateResetEmail: rlResetEmail,
-		RateMfaUser:    rlMfaUser,
+		Cfg:               d.Cfg,
+		DB:                d.DB,
+		Logger:            d.Logger,
+		Hasher:            d.Hasher,
+		JWTSigner:         d.JWTSigner,
+		Sessions:          d.Sessions,
+		MFA:               d.MFA,
+		Mailer:            d.Mailer,
+		RateLoginEmail:    rlLoginEmail,
+		RateResetEmail:    rlResetEmail,
+		RateMfaUser:       rlMfaUser,
+		RateInternalLogin: rlInternalLogin,
 	}
 
 	cors := authmw.NewCORS(d.Cfg.AllowedOrigins)
@@ -161,14 +165,22 @@ func NewRouter(d *Deps) http.Handler {
 		r.Post("/admin/sites/{id}/roles", hd.AdminCreateRole)
 		r.Patch("/admin/roles/{id}", hd.AdminPatchRole)
 		r.Delete("/admin/roles/{id}", hd.AdminDeleteRole)
+		// V2: service-client registry (FR-20). Secret returned ONCE on create/rotate.
+		r.Get("/admin/service-clients", hd.AdminListServiceClients)
+		r.Post("/admin/service-clients", hd.AdminCreateServiceClient)
+		r.Delete("/admin/service-clients/{id}", hd.AdminDeleteServiceClient)
+		r.Post("/admin/service-clients/{id}/rotate", hd.AdminRotateServiceClient)
 	})
 
-	// ---- internal (BE→BE) ----
+	// ---- internal (BE→BE, V2 service-client gated) ----
 	r.Group(func(r chi.Router) {
-		r.Use(authmw.RequireServiceSecret(d.Cfg.ServiceSecret))
-		r.Use(authmw.RateLimit(rlIntrospect, serviceKey))
+		r.Use(authmw.RequireServiceClient(d.DB))
+		r.Use(authmw.RateLimit(rlIntrospect, serviceClientKey))
 		r.Post("/introspect", hd.Introspect)
 		r.Get("/internal/sites/{key}/users", hd.InternalSiteUsers)
+		r.Post("/internal/login", hd.InternalLogin)
+		r.Post("/internal/login/mfa", hd.InternalLoginMfa)
+		r.Post("/internal/token/mint", hd.InternalTokenMint)
 	})
 
 	return r
@@ -182,8 +194,15 @@ func sessionKey(r *http.Request) string {
 	return "sid:" + s.ID
 }
 
-func serviceKey(r *http.Request) string {
-	return "svc:" + r.Header.Get("X-Service-Secret")
+// serviceClientKey keys the per-route limiter on the resolved client ID, not the
+// raw header value. The old V1 implementation keyed on the secret itself, which
+// would have leaked the secret into the limiter's in-memory map.
+func serviceClientKey(r *http.Request) string {
+	c := authmw.ServiceClientFromCtx(r.Context())
+	if c == nil {
+		return authmw.IPKey(r)
+	}
+	return "svcc:" + c.ID
 }
 
 func healthOK(w http.ResponseWriter, _ *http.Request) {

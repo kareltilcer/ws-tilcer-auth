@@ -92,10 +92,14 @@ func Update(ctx context.Context, q DBQ, id string, in UpdateInput) (*Site, error
 	return FindByID(ctx, q, id)
 }
 
-// NonEmpty reports the user and grant counts referencing a site (FR-13 delete guard).
+// NonEmpty reports the user, grant, and service-client counts referencing a
+// site (FR-13 delete guard). service_clients also blocks delete: the row's FK
+// is ON DELETE CASCADE, so a missed check here would silently destroy the bound
+// consumer's credentials when the (otherwise empty) site is removed.
 type NonEmpty struct {
-	UserCount  int `json:"user_count"`
-	GrantCount int `json:"grant_count"`
+	UserCount          int `json:"user_count"`
+	GrantCount         int `json:"grant_count"`
+	ServiceClientCount int `json:"service_client_count"`
 }
 
 // CountReferences returns the counts used to block delete when the site is in use.
@@ -107,6 +111,10 @@ func CountReferences(ctx context.Context, q DBQ, siteID string) (NonEmpty, error
 	}
 	if err := q.QueryRowContext(ctx,
 		`SELECT COUNT(1) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE r.site_id = ?`, siteID).Scan(&n.GrantCount); err != nil {
+		return n, err
+	}
+	if err := q.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM service_clients WHERE site_id = ?`, siteID).Scan(&n.ServiceClientCount); err != nil {
 		return n, err
 	}
 	return n, nil

@@ -16,13 +16,16 @@ type Config struct {
 	Addr string // default ":8080"
 
 	// Identity / signing
-	JWTSecret       []byte
-	ServiceSecret   string
-	TOTPEncKey      []byte // 32 bytes for AES-GCM
-	BaseURL         string // e.g. https://auth.tilcer.cz; used for `iss` and OAuth redirect
-	AllowedOrigins  []string
-	SessionTTLDays  int
-	JWTAccessTTLSec int // fixed 900 (15 min) per PRD; kept tunable for tests
+	JWTSecret []byte
+	// V2 (PRD §3.5): the V1 single shared AUTH_SERVICE_SECRET has been removed.
+	// BE→BE callers authenticate as a per-service-client secret stored hashed in
+	// service_clients; optional first-run seed comes from AUTH_SERVICE_CLIENTS_SEED.
+	ServiceClientsSeed string
+	TOTPEncKey         []byte // 32 bytes for AES-GCM
+	BaseURL            string // e.g. https://auth.tilcer.cz; used for `iss` and OAuth redirect
+	AllowedOrigins     []string
+	SessionTTLDays     int
+	JWTAccessTTLSec    int // fixed 900 (15 min) per PRD; kept tunable for tests
 
 	// Storage
 	DBPath string
@@ -68,9 +71,10 @@ type Config struct {
 
 	// Per-identity rate limits (PRD §8). 0 = disabled (used by tests).
 	// Windows are fixed to PRD numbers; tune the event count via env.
-	RateLoginEmailEvents int //  AUTH_RATELIMIT_LOGIN_EMAIL  default 5  / 15 min
-	RateResetEmailEvents int //  AUTH_RATELIMIT_RESET_EMAIL  default 3  / 1 hour
-	RateMfaUserEvents    int //  AUTH_RATELIMIT_MFA_USER     default 10 / 15 min
+	RateLoginEmailEvents    int //  AUTH_RATELIMIT_LOGIN_EMAIL     default 5  / 15 min
+	RateResetEmailEvents    int //  AUTH_RATELIMIT_RESET_EMAIL     default 3  / 1 hour
+	RateMfaUserEvents       int //  AUTH_RATELIMIT_MFA_USER        default 10 / 15 min
+	RateInternalLoginEvents int //  AUTH_RATELIMIT_INTERNAL_LOGIN  default 5  / 15 min  (V2, FR-21)
 }
 
 // Load reads Config from the process environment. Required vars produce errors.
@@ -103,6 +107,8 @@ func Load() (*Config, error) {
 		RateLoginEmailEvents:    envInt("AUTH_RATELIMIT_LOGIN_EMAIL", 5),
 		RateResetEmailEvents:    envInt("AUTH_RATELIMIT_RESET_EMAIL", 3),
 		RateMfaUserEvents:       envInt("AUTH_RATELIMIT_MFA_USER", 10),
+		RateInternalLoginEvents: envInt("AUTH_RATELIMIT_INTERNAL_LOGIN", 5),
+		ServiceClientsSeed:      os.Getenv("AUTH_SERVICE_CLIENTS_SEED"),
 	}
 
 	jwtSecret := os.Getenv("AUTH_JWT_SECRET")
@@ -110,12 +116,6 @@ func Load() (*Config, error) {
 		return nil, errors.New("AUTH_JWT_SECRET must be at least 32 bytes")
 	}
 	c.JWTSecret = []byte(jwtSecret)
-
-	svcSecret := os.Getenv("AUTH_SERVICE_SECRET")
-	if len(svcSecret) < 16 {
-		return nil, errors.New("AUTH_SERVICE_SECRET must be at least 16 bytes")
-	}
-	c.ServiceSecret = svcSecret
 
 	totpKey := os.Getenv("AUTH_TOTP_ENC_KEY")
 	if len(totpKey) < 32 {

@@ -59,3 +59,27 @@ export interface PromotionConflict {
   detail: string;
   conflicts: UserPublic[];
 }
+
+// V2 — BE→BE service client registry (PRD §3.5, FR-20).
+export interface ServiceClient {
+  id: string;
+  key: string;
+  name: string;
+  site_id: string;
+  site_key?: string;
+  status: 'active' | 'disabled';
+  last_used_at: string | null;
+  created_at: string;
+}
+
+export interface ServiceClientInput {
+  key: string;
+  name: string;
+  site_id: string;
+}
+
+// Returned only on create / rotate — the plaintext secret is shown once and
+// must be copied immediately; auth stores only its hash.
+export interface ServiceClientWithSecret extends ServiceClient {
+  secret: string;
+}

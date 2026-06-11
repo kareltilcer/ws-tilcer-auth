@@ -37,9 +37,10 @@ type Deps struct {
 	// Per-account/per-email rate limiters per PRD §8/§12. The route-level
 	// IP limiters in server.go cap noise from a single network; these cap
 	// brute-force against a single identity regardless of source IP.
-	RateLoginEmail *ratelimit.Limiter // 5 per email / 15 min
-	RateResetEmail *ratelimit.Limiter // 3 per email / hour
-	RateMfaUser    *ratelimit.Limiter // 10 per user / 15 min
+	RateLoginEmail    *ratelimit.Limiter // 5 per email / 15 min
+	RateResetEmail    *ratelimit.Limiter // 3 per email / hour
+	RateMfaUser       *ratelimit.Limiter // 10 per user / 15 min
+	RateInternalLogin *ratelimit.Limiter // V2: 5 per (client, email) / 15 min — FR-21
 }
 
 // allowEmail consumes a token from limiter for the given email + bucket label.

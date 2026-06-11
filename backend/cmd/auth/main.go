@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +26,8 @@ import (
 	authmw "github.com/tilcer/auth/backend/internal/http/middleware"
 	authlog "github.com/tilcer/auth/backend/internal/log"
 	"github.com/tilcer/auth/backend/internal/mail"
+	"github.com/tilcer/auth/backend/internal/serviceclients"
+	"github.com/tilcer/auth/backend/internal/sites"
 	"github.com/tilcer/auth/backend/internal/users"
 )
 
@@ -78,6 +81,15 @@ func run() error {
 		logger.Info("dev seed applied")
 	}
 
+	// V2: optional first-run service-client seed (AUTH_SERVICE_CLIENTS_SEED).
+	// Skipped when the table already has rows so a restart doesn't try to
+	// re-insert (and collide on the key uniqueness) the same seeds.
+	if cfg.ServiceClientsSeed != "" {
+		if err := applyServiceClientsSeed(ctx, logger, database, cfg.ServiceClientsSeed); err != nil {
+			return fmt.Errorf("service clients seed: %w", err)
+		}
+	}
+
 	jwtSigner := authjwt.New(cfg.JWTSecret, cfg.BaseURL, time.Duration(cfg.JWTAccessTTLSec)*time.Second)
 	sessions := session.New(database, time.Duration(cfg.SessionTTLDays)*24*time.Hour)
 	mfaStore := mfachallenge.New(database, 5*time.Minute)
@@ -127,5 +139,48 @@ func run() error {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	logger.Info("shutdown complete")
+	return nil
+}
+
+// applyServiceClientsSeed parses AUTH_SERVICE_CLIENTS_SEED and inserts each
+// entry as a service client (FR-20). Runs only when the table is empty; never
+// logs the plaintext secret, only the slug + bound site key.
+//
+// All seed entries are resolved up front BEFORE any insert. A bad entry
+// (unknown site, malformed) fails the whole batch with no DB mutation, so the
+// "skip when non-empty" guard never traps the operator with a half-applied
+// seed they can't re-run. On a fresh prod boot the sites table will be empty
+// (DevSeed only runs in dev): create the bound sites via the admin GUI first,
+// then set AUTH_SERVICE_CLIENTS_SEED and redeploy — see HANDOFF.md V2.
+func applyServiceClientsSeed(ctx context.Context, logger *slog.Logger, database *sql.DB, spec string) error {
+	empty, err := serviceclients.IsEmpty(ctx, database)
+	if err != nil {
+		return err
+	}
+	if !empty {
+		logger.Info("service clients seed skipped (table non-empty)")
+		return nil
+	}
+	entries, err := serviceclients.ParseSeedSpec(spec)
+	if err != nil {
+		return err
+	}
+	// Resolve every site key first. If any entry references a missing site, bail
+	// before mutating the DB so a later boot (after the operator creates the
+	// site) sees IsEmpty=true and re-runs the whole seed.
+	siteIDs := make([]string, len(entries))
+	for i, e := range entries {
+		site, err := sites.FindByKey(ctx, database, e.SiteKey)
+		if err != nil {
+			return fmt.Errorf("seed %q: lookup site %q: %w", e.Key, e.SiteKey, err)
+		}
+		siteIDs[i] = site.ID
+	}
+	for i, e := range entries {
+		if _, err := serviceclients.Seed(ctx, database, e.Key, e.Key, siteIDs[i], e.Secret); err != nil {
+			return fmt.Errorf("seed %q: %w", e.Key, err)
+		}
+		logger.Info("service client seeded", slog.String("key", e.Key), slog.String("site", e.SiteKey))
+	}
 	return nil
 }

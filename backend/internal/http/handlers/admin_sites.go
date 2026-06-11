@@ -120,7 +120,7 @@ func (h *Deps) AdminDeleteSite(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if n.UserCount > 0 || n.GrantCount > 0 {
+		if n.UserCount > 0 || n.GrantCount > 0 || n.ServiceClientCount > 0 {
 			return &errSiteNotEmpty{N: n}
 		}
 		return sites.Delete(r.Context(), tx, id)
@@ -129,10 +129,11 @@ func (h *Deps) AdminDeleteSite(w http.ResponseWriter, r *http.Request) {
 		var ne *errSiteNotEmpty
 		if errors.As(txErr, &ne) {
 			respond.WriteJSON(w, http.StatusConflict, map[string]any{
-				"error":       "site_not_empty",
-				"detail":      "remove users and grants first",
-				"user_count":  ne.N.UserCount,
-				"grant_count": ne.N.GrantCount,
+				"error":                "site_not_empty",
+				"detail":               "remove users, grants, and service clients first",
+				"user_count":           ne.N.UserCount,
+				"grant_count":          ne.N.GrantCount,
+				"service_client_count": ne.N.ServiceClientCount,
 			})
 			return
 		}

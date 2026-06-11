@@ -22,6 +22,7 @@ import (
 	httpx "github.com/tilcer/auth/backend/internal/http"
 	"github.com/tilcer/auth/backend/internal/ids"
 	"github.com/tilcer/auth/backend/internal/mail"
+	"github.com/tilcer/auth/backend/internal/serviceclients"
 	"github.com/tilcer/auth/backend/internal/sites"
 	"github.com/tilcer/auth/backend/internal/users"
 )
@@ -59,7 +60,6 @@ func newFixture(t *testing.T) *fixture {
 	cfg := &config.Config{
 		Addr:            ":0",
 		JWTSecret:       []byte("test-jwt-secret-32-bytes-padding!"),
-		ServiceSecret:   "test-service-secret-16+",
 		TOTPEncKey:      []byte("test-totp-aesgcm-key-32-bytes!!!"),
 		BaseURL:         "http://test",
 		AllowedOrigins:  []string{"http://test"},
@@ -164,6 +164,21 @@ func (f *fixture) createUser(spec userSpec) *users.User {
 		f.t.Fatalf("re-read user: %v", err)
 	}
 	return u
+}
+
+// createServiceClient creates a BE→BE client bound to siteID and returns the
+// model + the plaintext secret (which only exists at creation time).
+func (f *fixture) createServiceClient(key, siteID string) (*serviceclients.ServiceClient, string) {
+	f.t.Helper()
+	c, secret, err := serviceclients.Create(context.Background(), f.DB, serviceclients.CreateInput{
+		Key:    key,
+		Name:   key,
+		SiteID: siteID,
+	})
+	if err != nil {
+		f.t.Fatalf("create service client %s: %v", key, err)
+	}
+	return c, secret
 }
 
 // grant binds (user, role_key) on a site.

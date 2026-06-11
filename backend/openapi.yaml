@@ -1,13 +1,15 @@
 openapi: 3.1.0
 info:
   title: Auth API
-  version: 0.3.0
+  version: 0.4.0
   description: >-
     Central identity service for many sites under *.tilcer.cz. Manages user accounts
     (superuser / multi_site / single_site) and issues/validates SITE-SCOPED JWTs
     (15-min, HS256) plus long-term server-side sessions (cookie). Supports
     email+password, TOTP 2FA, and Google OAuth sign-in. Authorization unit is the
     (site, role) pair. Companion to PRD.md.
+    V2 adds consumer-delegated login: BE→BE service clients (per-service secret bound to
+    a site), /internal/login (+mfa), and /internal/token/mint. See CHANGELOG.md.
 servers:
   - url: https://auth.tilcer.cz
     description: Production (Coolify)
@@ -24,7 +26,7 @@ tags:
   - name: admin-rbac
     description: Superuser — sites, roles, and grants
   - name: internal
-    description: BE→BE (service shared secret) — introspection & per-site user listing
+    description: BE→BE (per-service client secret, scoped to the caller's site) — login, token mint, introspection, per-site user listing
 
 paths:
   # ----------------------------------------------------------------- health
@@ -744,14 +746,181 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  # ---------------------------------------------------- admin service clients (V2)
+  /admin/service-clients:
+    get:
+      tags: [admin-rbac]
+      summary: List service clients (FR-20)
+      responses:
+        "200":
+          description: Service clients (no secrets)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ServiceClient" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [admin-rbac]
+      summary: Create a service client (FR-20)
+      description: Generates a secret, stores only its hash, binds it to a site. Returns the secret ONCE.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ServiceClientInput" }
+      responses:
+        "201":
+          description: Created; secret returned once
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServiceClientWithSecret" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /admin/service-clients/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    delete:
+      tags: [admin-rbac]
+      summary: Delete / revoke a service client (FR-20)
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/service-clients/{id}/rotate:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    post:
+      tags: [admin-rbac]
+      summary: Rotate a service client's secret (FR-20)
+      description: Old secret invalid immediately. Returns the new secret ONCE.
+      responses:
+        "200":
+          description: Rotated; new secret returned once
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ServiceClientWithSecret" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   # -------------------------------------------------------------- BE→BE
+  /internal/login:
+    post:
+      tags: [internal]
+      summary: Verify credentials on behalf of a consumer (FR-21, V2)
+      description: >-
+        BE→BE, service-client gated. For Mode B consumers that host their own login UI.
+        Resolves credentials (global-then-single) for the CALLER'S bound site, sets NO cookie,
+        and returns a site-scoped JWT — or an MFA challenge if the user has TOTP. Rate-limited on
+        (client, email). Google OAuth is not available here (use /oauth/google/start).
+      security:
+        - serviceClient: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InternalLoginRequest" }
+      responses:
+        "200":
+          description: Authenticated, or MFA required
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/TokenResponse"
+                  - $ref: "#/components/schemas/MfaChallenge"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: >-
+            Disabled / unverified account, multi_site user without a grant on
+            the caller's bound site, or body `site` ≠ caller's bound site.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /internal/login/mfa:
+    post:
+      tags: [internal]
+      summary: Complete a BE→BE login with a second factor (FR-21, V2)
+      description: BE→BE, service-client gated. Consumer relays the user's TOTP/backup code to finish login.
+      security:
+        - serviceClient: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MfaVerifyRequest" }
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: >-
+            Account inactive, multi_site user without a grant on the caller's
+            bound site, or challenge site ≠ caller's bound site (Mode B
+            isolation; the challenge is NOT consumed).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /internal/token/mint:
+    post:
+      tags: [internal]
+      summary: Mint a fresh site-scoped JWT for a known user (FR-22, V2)
+      description: >-
+        BE→BE, service-client gated. The refresh complement to /internal/login for Mode B
+        consumers that own their session lifecycle. Mints a fresh access token for the given
+        user on the CALLER'S bound site without consulting auth's session cookie. site must
+        equal the caller's bound site. Authorization mirrors /login and /token/refresh
+        (single_site pinned to own site; multi_site needs a grant; superuser → ["*"]).
+      security:
+        - serviceClient: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InternalMintRequest" }
+      responses:
+        "200":
+          description: Minted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: Disabled / unverified / no access to the site / site ≠ caller's bound site
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Validation" }
+
   /introspect:
     post:
       tags: [internal]
       summary: Validate a JWT and return site-scoped claims (FR-16)
-      description: BE→BE only. Lets a backend verify a token without holding the signing secret.
+      description: >-
+        BE→BE only. Lets a backend verify a token without holding the signing secret.
+        Scoped: active=false if the token's site differs from the caller's bound site.
       security:
-        - serviceSecret: []
+        - serviceClient: []
       requestBody:
         required: true
         content:
@@ -768,7 +937,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/IntrospectResponse" }
         "401":
-          description: Missing or invalid service secret
+          description: Missing or invalid service-client secret
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -784,10 +953,11 @@ paths:
       tags: [internal]
       summary: List all users relevant to a site (FR-17)
       description: >-
-        BE→BE only. Returns single_site users bound to the site, multi_site users with a
-        grant on it, and (unless excluded) all superusers — each with their roles on this site.
+        BE→BE only. key must equal the caller's bound site (else 403). Returns single_site users
+        bound to the site, multi_site users with a grant on it, and (unless excluded) all
+        superusers — each with their roles on this site.
       security:
-        - serviceSecret: []
+        - serviceClient: []
       parameters:
         - name: include_superusers
           in: query
@@ -801,7 +971,12 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SiteUserPage" }
         "401":
-          description: Missing or invalid service secret
+          description: Missing or invalid service-client secret
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: key ≠ caller's bound site
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -820,11 +995,14 @@ components:
       in: cookie
       name: session
       description: Long-term FE→BE auth (server-side session).
-    serviceSecret:
+    serviceClient:
       type: apiKey
       in: header
       name: X-Service-Secret
-      description: BE→BE shared secret.
+      description: >-
+        BE→BE per-service-client secret (V2), bound to one site. Auth resolves the secret to a
+        client and constrains every /internal/* and /introspect call to that client's site.
+        Each consumer holds its own secret in env (e.g. FIN_AUTH_SERVICE_SECRET).
 
   parameters:
     IdPath:
@@ -875,6 +1053,11 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     RateLimited:
       description: Too many requests
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    BadRequest:
+      description: Malformed request (e.g. invalid JSON)
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -957,7 +1140,7 @@ components:
         display_name: { type: string }
         type: { $ref: "#/components/schemas/UserType" }
         site_id: { type: string, format: uuid, nullable: true, description: Set iff type=single_site }
-        site_key: { type: string, nullable: true, description: "Human-readable key of the bound site; set iff type=single_site" }
+        site_key: { type: string, nullable: true, description: Human-readable key of the bound site; set iff type=single_site }
         status: { $ref: "#/components/schemas/UserStatus" }
         totp_enabled: { type: boolean }
         created_at: { type: string, format: date-time }
@@ -1122,6 +1305,55 @@ components:
           description: Roles on the scoped site (["*"] for superusers).
           items: { type: string }
         exp: { type: integer, description: Expiry (epoch seconds) }
+
+    # ----- V2: BE→BE delegated login + service clients -----
+    InternalLoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+        site: { type: string, description: "Optional; if present must equal the caller's bound site." }
+
+    InternalMintRequest:
+      type: object
+      required: [user_id, site]
+      properties:
+        user_id: { type: string, format: uuid, description: Auth-canonical users.id }
+        site: { type: string, description: "Site key; must equal the caller's bound site." }
+
+    ServiceClient:
+      type: object
+      required: [id, key, name, site_id, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        key: { type: string, pattern: "^[a-z0-9-]+$" }
+        name: { type: string }
+        site_id: { type: string, format: uuid, description: The single site this client may act for }
+        site_key: { type: string }
+        status: { type: string, enum: [active, disabled] }
+        last_used_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+
+    ServiceClientInput:
+      type: object
+      description: Exactly one of site_id or site_key must be set.
+      required: [key, name]
+      properties:
+        key: { type: string, pattern: "^[a-z0-9-]+$" }
+        name: { type: string }
+        site_id: { type: string, format: uuid, description: Binds the client by site UUID. }
+        site_key: { type: string, description: Binds the client by site key — convenience for operators using the same names as AUTH_SERVICE_CLIENTS_SEED. }
+
+    ServiceClientWithSecret:
+      allOf:
+        - $ref: "#/components/schemas/ServiceClient"
+        - type: object
+          required: [secret]
+          properties:
+            secret:
+              type: string
+              description: The plaintext secret — shown ONCE on create/rotate, never retrievable again.
 
 # Default auth for service endpoints (override per-path; public/health set security: []).
 security:

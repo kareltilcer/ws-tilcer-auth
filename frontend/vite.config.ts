@@ -9,7 +9,7 @@ export default defineConfig({
       // Proxy every API path to the Go backend during dev so cookies and CORS
       // behave as if the SPA and API share the same host.
       '^/(signup|login|verify-email|password|token|logout|me|admin|oauth|introspect|internal|healthz|readyz)': {
-        target: 'http://localhost:8080',
+        target: 'http://localhost:9999',
         changeOrigin: false,
       },
     },

@@ -20,6 +20,6 @@ COPY --from=build /out/auth /app/auth
 COPY litestream.yml /etc/litestream.yml
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
-EXPOSE 8080
-ENV AUTH_ADDR=":8080"
+EXPOSE 9999
+ENV AUTH_ADDR=":9999"
 ENTRYPOINT ["/app/entrypoint.sh"]

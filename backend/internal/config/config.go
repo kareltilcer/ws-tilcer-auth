@@ -13,7 +13,7 @@ import (
 // or malformed so misconfiguration never reaches request handlers.
 type Config struct {
 	// Listener
-	Addr string // default ":8080"
+	Addr string // default ":9999"
 
 	// Identity / signing
 	JWTSecret []byte
@@ -80,7 +80,7 @@ type Config struct {
 // Load reads Config from the process environment. Required vars produce errors.
 func Load() (*Config, error) {
 	c := &Config{
-		Addr:                    envDefault("AUTH_ADDR", ":8080"),
+		Addr:                    envDefault("AUTH_ADDR", ":9999"),
 		BaseURL:                 strings.TrimRight(envDefault("AUTH_BASE_URL", ""), "/"),
 		AllowedOrigins:          splitCSV(os.Getenv("AUTH_ALLOWED_ORIGINS")),
 		DBPath:                  os.Getenv("AUTH_DB_PATH"),

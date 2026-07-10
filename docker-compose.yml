@@ -9,7 +9,7 @@ services:
     container_name: tilcer-auth-backend
     environment:
       AUTH_DB_PATH: /data/auth.db
-      AUTH_BASE_URL: ${AUTH_BASE_URL:-http://localhost:8080}
+      AUTH_BASE_URL: ${AUTH_BASE_URL:-http://localhost:9999}
       AUTH_ALLOWED_ORIGINS: ${AUTH_ALLOWED_ORIGINS:-http://localhost:5173}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-only-change-me-jwt-secret-32-bytes!}
       AUTH_SERVICE_SECRET: ${AUTH_SERVICE_SECRET:-dev-only-change-me-service-secret}
@@ -26,7 +26,7 @@ services:
     volumes:
       - auth-data:/data
     ports:
-      - "8080:8080"
+      - "9999:9999"
 
   frontend:
     build:
@@ -34,7 +34,7 @@ services:
       dockerfile: Dockerfile
       # Vite bakes VITE_* at build time; the Nginx runtime image cannot see env.
       args:
-        VITE_API_BASE: ${VITE_API_BASE:-http://localhost:8080}
+        VITE_API_BASE: ${VITE_API_BASE:-http://localhost:9999}
     image: tilcer-auth-frontend:dev
     container_name: tilcer-auth-frontend
     ports:

@@ -128,10 +128,17 @@ func (h *Deps) AdminDeleteSite(w http.ResponseWriter, r *http.Request) {
 	if txErr != nil {
 		var ne *errSiteNotEmpty
 		if errors.As(txErr, &ne) {
+			detail := "remove users, grants, and service clients first"
+			if ne.N.DeletedUserCount > 0 {
+				// These blockers are hidden from the default user list; point the
+				// admin at how to find and purge them so the 409 isn't a dead-end.
+				detail += " (some are soft-deleted — list with GET /admin/users?status=deleted and hard-delete via DELETE /admin/users/{id}?hard=true)"
+			}
 			respond.WriteJSON(w, http.StatusConflict, map[string]any{
 				"error":                "site_not_empty",
-				"detail":               "remove users, grants, and service clients first",
+				"detail":               detail,
 				"user_count":           ne.N.UserCount,
+				"deleted_user_count":   ne.N.DeletedUserCount,
 				"grant_count":          ne.N.GrantCount,
 				"service_client_count": ne.N.ServiceClientCount,
 			})

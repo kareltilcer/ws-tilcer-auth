@@ -157,10 +157,11 @@ BE→BE callers authenticate as a **service client**, not with one global shared
 
 ### FR-12: Admin — user CRUD
 - **Create:** admin chooses `type` (superuser/multi_site/single_site). `single_site` requires `site_id`. Provision via temp password or invite email. Optional initial (site, role) grants. Enforces §3.2 uniqueness for the chosen type (global accounts: email globally free; single_site: free within its site).
-- **List/filter:** by `type`, `status`, `site_id`, email prefix; paginated.
+- **List/filter:** by `type`, `status`, `site_id`, email prefix; paginated. Soft-deleted users are excluded by default and only appear when `status=deleted` is requested explicitly.
 - **Update:** `status` (disable → block login + revoke sessions), `display_name`. (Type changes go through FR-18.)
-- **Delete:** soft by default (`status=deleted`); hard behind `?hard=true`.
-- **Errors:** `403` non-superuser; `404`; `409` uniqueness violation.
+- **Delete:** soft by default (`status=deleted`); hard behind `?hard=true`. A soft-delete never reserves the email — it can be **invited again** (a new account) or the deleted account can be **restored** (see below). Only hard-delete is irreversible.
+- **Restore:** `POST /admin/users/{id}/restore` reverses a soft-delete. A verified account returns to `active`, an unverified one (invite never accepted) to `pending_verification`. The §3.2 uniqueness rule is re-checked in the same transaction, so a restore is blocked with `409` if another live account has since claimed the email.
+- **Errors:** `403` non-superuser; `404`; `409` uniqueness violation / email re-claimed on restore; `422` restoring a user that isn't soft-deleted.
 
 ### FR-13: Admin — sites registry
 - **Create site:** `key` (slug, unique), `name`, optional `description`, optional `default_roles` override. On create, **seed the default role template** (proposed `admin`, `editor`, `reader`, or the provided override) as that site's initial roles.
@@ -363,7 +364,7 @@ All open questions were resolved with Karel on 2026-06-05:
 - **D6 — Password reset:** the request **requires `site`**; resolves to the global account if the email is global, else the single_site account for `(site, email)`.
 - **D7 — Site deletion:** **blocked while non-empty** — `409` with counts/list until single_site users and grants are removed/reassigned; only an empty site can be deleted.
 - **D8 — multi_site site switching:** **one session**, switch sites by re-minting via `POST /token/refresh` with `site`; no re-login.
-- **D9 — User deletion / session lifetime:** user delete is **soft** by default (`?hard=true` for hard); session is a **90-day sliding** window (`AUTH_SESSION_TTL_DAYS`).
+- **D9 — User deletion / session lifetime:** user delete is **soft** by default (`?hard=true` for hard). Soft-delete is **recoverable** — the email frees up immediately for a fresh invite, and the account itself can be restored via `POST /admin/users/{id}/restore`; only hard-delete is permanent. Session is a **90-day sliding** window (`AUTH_SESSION_TTL_DAYS`).
 
 **V2 (2026-06-11):**
 

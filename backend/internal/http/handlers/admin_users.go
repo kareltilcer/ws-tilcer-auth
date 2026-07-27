@@ -34,15 +34,19 @@ func (h *Deps) AdminListUsers(w http.ResponseWriter, r *http.Request) {
 	prefix := normEmail(q.Get("q"))
 
 	sb := strings.Builder{}
-	sb.WriteString(`SELECT id, email, email_verified, password_hash, display_name, type, site_id, status, totp_secret_enc, totp_confirmed_at, created_at, updated_at, (SELECT key FROM sites WHERE sites.id = users.site_id) AS site_key FROM users WHERE status <> 'deleted'`)
+	sb.WriteString(`SELECT id, email, email_verified, password_hash, display_name, type, site_id, status, totp_secret_enc, totp_confirmed_at, created_at, updated_at, (SELECT key FROM sites WHERE sites.id = users.site_id) AS site_key FROM users WHERE 1=1`)
 	args := []any{}
 	if typeFilter != "" {
 		sb.WriteString(` AND type = ?`)
 		args = append(args, typeFilter)
 	}
+	// Soft-deleted users are hidden by default, but an admin can list them with
+	// an explicit ?status=deleted so they can restore or re-provision (FR-12).
 	if statusFilter != "" {
 		sb.WriteString(` AND status = ?`)
 		args = append(args, statusFilter)
+	} else {
+		sb.WriteString(` AND status <> 'deleted'`)
 	}
 	if siteFilter != "" {
 		s, err := sites.FindByKeyOrID(r.Context(), h.DB, siteFilter)
@@ -320,6 +324,15 @@ func (h *Deps) AdminPatchUser(w http.ResponseWriter, r *http.Request) {
 			respond.Validation(w, "invalid status")
 			return
 		}
+		// A soft-deleted account may only be brought back via
+		// POST /admin/users/{id}/restore, which rechecks §3.2 email uniqueness
+		// in the same tx. Flipping status here would resurrect the row without
+		// that recheck, letting two live accounts share an email (the exact
+		// invariant AdminRestoreUser exists to protect).
+		if u.Status == users.StatusDeleted {
+			respond.Conflict(w, "restore a deleted user via POST /admin/users/{id}/restore")
+			return
+		}
 		// PRD §3.3: disabling / un-activating an active superuser requires
 		// another active superuser to exist. Floor check and status write run
 		// in one tx so two concurrent admins can't each see the other still
@@ -392,6 +405,55 @@ func (h *Deps) AdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	actor := authmw.ClaimsFromCtx(r.Context())
 	_ = audit.Log(r.Context(), h.DB, claimSubject(actor), "user.delete", id, map[string]any{"hard": hard})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// AdminRestoreUser implements POST /admin/users/{id}/restore (FR-12). It reverses
+// a soft-delete: a verified account comes back active, an unverified one comes
+// back pending_verification. The email-conflict check runs in the same tx as the
+// status write so a restore can't resurrect an account whose email another live
+// account has since claimed — that returns 409 with the same code as create.
+func (h *Deps) AdminRestoreUser(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	u, err := users.FindByID(r.Context(), h.DB, id)
+	if err != nil {
+		respond.NotFound(w, "user not found")
+		return
+	}
+	if u.Status != users.StatusDeleted {
+		respond.Validation(w, "user is not deleted")
+		return
+	}
+	var siteID string
+	if u.SiteID.Valid {
+		siteID = u.SiteID.String
+	}
+	txErr := db.WithTx(r.Context(), h.DB, func(tx *sql.Tx) error {
+		if err := users.EnsureNoEmailConflict(r.Context(), tx, u.Email, u.Type, siteID, u.ID); err != nil {
+			return err
+		}
+		return users.Restore(r.Context(), tx, u.ID, u.EmailVerified)
+	})
+	if txErr != nil {
+		if users.IsConflict(txErr) {
+			respond.Conflict(w, "email already in use by another account")
+			return
+		}
+		respond.Internal(w, "restore")
+		return
+	}
+	actor := authmw.ClaimsFromCtx(r.Context())
+	_ = audit.Log(r.Context(), h.DB, claimSubject(actor), "user.restore", id, nil)
+
+	full, err := users.FindByID(r.Context(), h.DB, id)
+	if err != nil {
+		respond.Internal(w, "read after restore")
+		return
+	}
+	grants, _ := users.AllGrants(r.Context(), h.DB, id)
+	respond.WriteJSON(w, http.StatusOK, struct {
+		publicUser
+		Roles map[string][]string `json:"roles"`
+	}{toPublic(full), grants})
 }
 
 func (h *Deps) sendInvite(to, plain string) {

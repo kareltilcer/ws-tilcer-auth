@@ -459,6 +459,9 @@ paths:
           schema: { $ref: "#/components/schemas/UserType" }
         - name: status
           in: query
+          description: >-
+            Filter by status. Soft-deleted users are excluded by default; pass
+            status=deleted to list them (e.g. to restore or re-invite).
           schema: { $ref: "#/components/schemas/UserStatus" }
         - name: site
           in: query
@@ -514,7 +517,9 @@ paths:
     patch:
       tags: [admin-users]
       summary: Update a user — status / display name (FR-12)
-      description: Type changes go through /promote.
+      description: >-
+        Type changes go through /promote. A soft-deleted user cannot be
+        reactivated here — use /restore, which rechecks email uniqueness (409).
       requestBody:
         required: true
         content:
@@ -533,10 +538,14 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
     delete:
       tags: [admin-users]
       summary: Delete a user (FR-12)
-      description: Soft-delete by default; hard delete with ?hard=true.
+      description: >-
+        Soft-delete by default (reversible via /restore, and the email can be
+        invited again); hard delete with ?hard=true removes the row permanently.
       parameters:
         - name: hard
           in: query
@@ -546,6 +555,30 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/users/{id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/IdPath"
+    post:
+      tags: [admin-users]
+      summary: Restore a soft-deleted user (FR-12)
+      description: >-
+        Reverses a soft-delete. A verified account returns to active; an
+        unverified one (an invite that was never accepted) returns to
+        pending_verification. Blocked with 409 if another live account has since
+        claimed the email. To re-provision from scratch instead, invite the email
+        again via POST /admin/users.
+      responses:
+        "200":
+          description: Restored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Validation" }
 
   /admin/users/{id}/promote:
     parameters:
@@ -1230,8 +1263,10 @@ components:
       properties:
         error: { type: string, example: site_not_empty }
         detail: { type: string }
-        user_count: { type: integer, description: single_site users still bound to the site }
+        user_count: { type: integer, description: "all users still bound to the site, including soft-deleted ones (they keep site_id and block delete via the ON DELETE RESTRICT FK)" }
+        deleted_user_count: { type: integer, description: "the subset of user_count that is soft-deleted and hidden from the default GET /admin/users list" }
         grant_count: { type: integer, description: role grants still referencing the site }
+        service_client_count: { type: integer, description: service clients still bound to the site }
 
     Site:
       type: object

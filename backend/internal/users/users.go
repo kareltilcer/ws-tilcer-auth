@@ -227,9 +227,52 @@ func SetType(ctx context.Context, q DBQ, userID string, newType Type, newSiteID 
 	return err
 }
 
-// SoftDelete sets status=deleted (PRD §FR-12; D9 default).
+// SoftDelete sets status=deleted (PRD §FR-12; D9 default). It stashes the status
+// the account held immediately before deletion into status_before_delete so
+// Restore can return it to exactly that status — a disabled account must not come
+// back active. The `status <> 'deleted'` guard makes a repeated delete a no-op
+// instead of clobbering the stashed value with 'deleted'.
 func SoftDelete(ctx context.Context, q DBQ, userID string) error {
-	return SetStatus(ctx, q, userID, StatusDeleted)
+	_, err := q.ExecContext(ctx, `
+		UPDATE users
+		   SET status_before_delete = status,
+		       status = 'deleted',
+		       updated_at = ?
+		 WHERE id = ? AND status <> 'deleted'`,
+		time.Now().UTC().Format(time.RFC3339Nano), userID)
+	return err
+}
+
+// Restore reverses a SoftDelete (PRD §FR-12). It returns the account to the status
+// it held immediately before deletion, captured by SoftDelete in
+// status_before_delete: a disabled account comes back disabled, an active one
+// active, an unverified invite pending_verification. Rows soft-deleted before that
+// column existed carry NULL and fall back to the verified→active /
+// unverified→pending_verification heuristic. The caller MUST run
+// EnsureNoEmailConflict in the same tx first, since the email may have been re-used
+// by another live account since deletion.
+func Restore(ctx context.Context, q DBQ, userID string, emailVerified bool) error {
+	status := StatusActive
+	if !emailVerified {
+		status = StatusPending
+	}
+	var prior sql.NullString
+	if err := q.QueryRowContext(ctx,
+		`SELECT status_before_delete FROM users WHERE id = ?`, userID).Scan(&prior); err != nil {
+		return err
+	}
+	if prior.Valid {
+		// Only trust a genuine pre-deletion status; a stray 'deleted' (or anything
+		// unexpected) leaves the heuristic in place rather than restoring to deleted.
+		switch Status(prior.String) {
+		case StatusActive, StatusDisabled, StatusPending:
+			status = Status(prior.String)
+		}
+	}
+	_, err := q.ExecContext(ctx,
+		`UPDATE users SET status = ?, status_before_delete = NULL, updated_at = ? WHERE id = ?`,
+		status, time.Now().UTC().Format(time.RFC3339Nano), userID)
+	return err
 }
 
 // HardDelete fully removes the row.

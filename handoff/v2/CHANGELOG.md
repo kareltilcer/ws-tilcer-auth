@@ -2,6 +2,20 @@
 
 Spec/PRD changelog for the auth service. Implementation lives in `ws-tilcer-auth`.
 
+## V2.1 — 2026-07-27 — Recoverable soft-delete (issue #2)
+
+**Why:** soft-delete was meant to be recoverable, but an admin could neither restore a soft-deleted account nor invite its email again — only a hard delete freed the address. Soft-delete now lives up to its name; hard-delete stays the permanent option.
+
+**Added**
+
+- **`POST /admin/users/{id}/restore`** — reverses a soft-delete. A verified account returns to `active`, an unverified one (invite never accepted) to `pending_verification`. Re-checks §3.2 uniqueness in the same transaction: `409` if another live account re-claimed the email, `422` if the target isn't soft-deleted.
+
+**Changed**
+
+- Soft-delete no longer reserves the email. `EnsureNoEmailConflict` dropped the outstanding-invite guard whose only effect was to block re-inviting a soft-deleted account — a live pending invite is still caught by its own (non-deleted) user row, so the §3.2 cross-type guarantee is unchanged.
+- `GET /admin/users?status=deleted` now lists soft-deleted users (still hidden from the default list) so admins can find accounts to restore or re-invite.
+- PRD **FR-12** and decision **D9** updated to document restore and recoverable soft-delete.
+
 ## V2 — 2026-06-11 (approved, implementation pending)
 
 **Why:** the `fin` service needs to host its **own** login UI and own its **own** refresh session rather than redirecting users to `auth.tilcer.cz`. V1 only supported auth-hosted login (Mode A). V2 formally adds **consumer-delegated login (Mode B)** and the BE→BE surface it requires, with least-privilege credentials.

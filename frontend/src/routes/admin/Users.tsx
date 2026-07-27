@@ -35,10 +35,11 @@ export function AdminUsers() {
         <div>
           <label>status</label>
           <select value={filter.status} onChange={(e) => setFilter({ ...filter, status: e.target.value })}>
-            <option value="">any</option>
+            <option value="">any (excludes deleted)</option>
             <option value="active">active</option>
             <option value="pending_verification">pending_verification</option>
             <option value="disabled">disabled</option>
+            <option value="deleted">deleted</option>
           </select>
         </div>
         <div>

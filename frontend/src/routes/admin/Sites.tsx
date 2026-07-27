@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, APIError } from '../../api/client';
 import type { Site, Role } from '../../api/types';
 
-interface SiteNotEmpty { error: 'site_not_empty'; user_count: number; grant_count: number; detail?: string }
+interface SiteNotEmpty { error: 'site_not_empty'; user_count: number; deleted_user_count?: number; grant_count: number; detail?: string }
 
 function RoleList({ siteId }: { siteId: string }) {
   const qc = useQueryClient();
@@ -57,7 +57,9 @@ export function AdminSites() {
     onError: (e: unknown) => {
       if (e instanceof APIError && e.status === 409 && e.payload && typeof e.payload === 'object') {
         const p = e.payload as SiteNotEmpty;
-        setErr(`site not empty: ${p.user_count} users, ${p.grant_count} grants remain`);
+        const deleted = p.deleted_user_count ?? 0;
+        const usersNote = deleted > 0 ? `${p.user_count} users (${deleted} soft-deleted — filter Users by status=deleted, then delete permanently)` : `${p.user_count} users`;
+        setErr(`site not empty: ${usersNote}, ${p.grant_count} grants remain`);
       } else {
         setErr(e instanceof APIError ? e.message : 'failed');
       }

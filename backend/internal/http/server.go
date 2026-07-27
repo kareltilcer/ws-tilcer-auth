@@ -154,6 +154,7 @@ func NewRouter(d *Deps) http.Handler {
 		r.Get("/admin/users/{id}", hd.AdminGetUser)
 		r.Patch("/admin/users/{id}", hd.AdminPatchUser)
 		r.Delete("/admin/users/{id}", hd.AdminDeleteUser)
+		r.Post("/admin/users/{id}/restore", hd.AdminRestoreUser)
 		r.Post("/admin/users/{id}/promote", hd.AdminPromote)
 		r.Post("/admin/users/{id}/roles", hd.AdminGrant)
 		r.Delete("/admin/users/{id}/roles", hd.AdminRevoke)

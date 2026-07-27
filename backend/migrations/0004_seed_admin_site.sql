@@ -33,8 +33,17 @@ INSERT OR IGNORE INTO roles (id, site_id, key, name) VALUES
 
 -- +goose Down
 -- +goose StatementBegin
--- Roles cascade on site delete, but drop them explicitly in case the site row
--- is pinned by a single_site user (users.site_id is ON DELETE RESTRICT).
-DELETE FROM roles WHERE site_id = '01920000-0000-7000-8000-000000000001';
-DELETE FROM sites WHERE id = '01920000-0000-7000-8000-000000000001';
+-- Reverse the seed, but only when no user pins the admin site. users.site_id is
+-- ON DELETE RESTRICT, so any single_site user bound to 'admin' — active OR
+-- soft-deleted, since SoftDelete leaves site_id set — makes DELETE FROM sites
+-- fail. Deleting the roles anyway (they'd otherwise cascade on site delete)
+-- would strand a role-less site people still use, so both deletes are guarded
+-- on the same NOT EXISTS: when the site is in use the rollback is a clean no-op
+-- rather than a mid-rollback error.
+DELETE FROM roles
+ WHERE site_id = '01920000-0000-7000-8000-000000000001'
+   AND NOT EXISTS (SELECT 1 FROM users WHERE site_id = '01920000-0000-7000-8000-000000000001');
+DELETE FROM sites
+ WHERE id = '01920000-0000-7000-8000-000000000001'
+   AND NOT EXISTS (SELECT 1 FROM users WHERE site_id = '01920000-0000-7000-8000-000000000001');
 -- +goose StatementEnd

@@ -17,18 +17,35 @@ export function AdminUserDetail() {
   const [type, setType] = useState<'superuser' | 'multi_site' | 'single_site'>('multi_site');
   const [conflicts, setConflicts] = useState<PromotionConflict | null>(null);
   const [err, setErr] = useState('');
+  const [delErr, setDelErr] = useState('');
 
-  const remove = useMutation({
-    mutationFn: () => api(`/admin/users/${id}`, { method: 'DELETE' }),
+  const del = useMutation({
+    mutationFn: (hard: boolean) => api(`/admin/users/${id}${hard ? '?hard=true' : ''}`, { method: 'DELETE' }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin', 'users'] });
       navigate('/admin/users');
     },
     onError: (e: unknown) => {
       if (e instanceof APIError && e.status === 409) {
-        setErr('cannot delete: at least one active superuser must remain');
+        setDelErr('cannot delete: at least one active superuser must remain');
       } else {
-        setErr(e instanceof APIError ? e.message : 'failed to delete');
+        setDelErr(e instanceof APIError ? e.message : 'failed to delete');
+      }
+    },
+  });
+
+  const restore = useMutation({
+    mutationFn: () => api(`/admin/users/${id}/restore`, { method: 'POST' }),
+    onSuccess: () => {
+      setDelErr('');
+      qc.invalidateQueries({ queryKey: ['admin', 'users'] });
+      qc.invalidateQueries({ queryKey: ['admin', 'user', id] });
+    },
+    onError: (e: unknown) => {
+      if (e instanceof APIError && e.status === 409) {
+        setDelErr('cannot restore: that email is now used by another active account');
+      } else {
+        setDelErr(e instanceof APIError ? e.message : 'failed to restore');
       }
     },
   });
@@ -99,18 +116,74 @@ export function AdminUserDetail() {
 
       <div className="card">
         <h3>danger zone</h3>
-        <p className="muted">soft-deletes the account and revokes all sessions. the email becomes available for re-use only after a hard delete (not exposed here).</p>
-        <button
-          className="danger"
-          disabled={remove.isPending}
-          onClick={() => {
-            if (window.confirm(`Delete ${data.email}? This revokes all of their sessions.`)) {
-              remove.mutate();
-            }
-          }}
-        >
-          delete user
-        </button>
+        {data.status === 'deleted' ? (
+          <>
+            <p className="muted">
+              this account is soft-deleted. restore brings it back
+              ({data.email_verified ? 'active' : 'as pending verification'}), or you can hard-delete it
+              permanently. you can also just invite <code>{data.email}</code> again from the users page to start fresh.
+            </p>
+            <div className="row">
+              <div style={{ flex: 0 }}>
+                <button
+                  disabled={restore.isPending || del.isPending}
+                  onClick={() => restore.mutate()}
+                >
+                  restore user
+                </button>
+              </div>
+              <div style={{ flex: 0 }}>
+                <button
+                  className="danger"
+                  disabled={restore.isPending || del.isPending}
+                  onClick={() => {
+                    if (window.confirm(`Permanently delete ${data.email}? This removes the record for good and cannot be undone.`)) {
+                      del.mutate(true);
+                    }
+                  }}
+                >
+                  hard-delete permanently
+                </button>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="muted">
+              soft-delete keeps the record (restorable later) and frees the email for re-use; hard-delete removes it
+              permanently. both revoke all of the user's sessions.
+            </p>
+            <div className="row">
+              <div style={{ flex: 0 }}>
+                <button
+                  className="danger"
+                  disabled={del.isPending}
+                  onClick={() => {
+                    if (window.confirm(`Soft-delete ${data.email}? This revokes all of their sessions; you can restore it later.`)) {
+                      del.mutate(false);
+                    }
+                  }}
+                >
+                  delete user
+                </button>
+              </div>
+              <div style={{ flex: 0 }}>
+                <button
+                  className="danger"
+                  disabled={del.isPending}
+                  onClick={() => {
+                    if (window.confirm(`Permanently hard-delete ${data.email}? This cannot be undone.`)) {
+                      del.mutate(true);
+                    }
+                  }}
+                >
+                  hard-delete permanently
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+        {delErr && <div className="error">{delErr}</div>}
       </div>
     </>
   );

@@ -98,6 +98,7 @@ func Update(ctx context.Context, q DBQ, id string, in UpdateInput) (*Site, error
 // consumer's credentials when the (otherwise empty) site is removed.
 type NonEmpty struct {
 	UserCount          int `json:"user_count"`
+	DeletedUserCount   int `json:"deleted_user_count"`
 	GrantCount         int `json:"grant_count"`
 	ServiceClientCount int `json:"service_client_count"`
 }
@@ -105,8 +106,17 @@ type NonEmpty struct {
 // CountReferences returns the counts used to block delete when the site is in use.
 func CountReferences(ctx context.Context, q DBQ, siteID string) (NonEmpty, error) {
 	var n NonEmpty
+	// Count ALL users bound to the site, including soft-deleted ones: SoftDelete
+	// leaves users.site_id set, and that FK is ON DELETE RESTRICT, so a deleted
+	// single_site user still blocks DELETE FROM sites. Excluding them here would
+	// pass the emptiness check only for the delete to fail at the DB with a 500
+	// instead of a clean 409-with-counts. DeletedUserCount surfaces the soft-deleted
+	// subset separately so the 409 reconciles with GET /admin/users, which hides
+	// deleted rows by default — otherwise user_count looks like a phantom.
 	if err := q.QueryRowContext(ctx,
-		`SELECT COUNT(1) FROM users WHERE site_id = ? AND status <> 'deleted'`, siteID).Scan(&n.UserCount); err != nil {
+		`SELECT COUNT(1),
+		        COALESCE(SUM(CASE WHEN status = 'deleted' THEN 1 ELSE 0 END), 0)
+		   FROM users WHERE site_id = ?`, siteID).Scan(&n.UserCount, &n.DeletedUserCount); err != nil {
 		return n, err
 	}
 	if err := q.QueryRowContext(ctx,

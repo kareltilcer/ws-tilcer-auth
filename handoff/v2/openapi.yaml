@@ -79,6 +79,7 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /verify-email:
     post:
@@ -101,6 +102,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /login:
     post:
@@ -137,6 +139,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /login/mfa:
     post:
@@ -161,6 +164,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "422": { $ref: "#/components/responses/Validation" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /oauth/google/start:
     get:
@@ -183,6 +187,7 @@ paths:
           description: Redirect to Google consent screen
           headers:
             Location: { schema: { type: string } }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /oauth/google/callback:
     get:
@@ -215,6 +220,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /password/reset-request:
     post:
@@ -255,7 +261,36 @@ paths:
                 new_password: { type: string, minLength: 12 }
       responses:
         "200": { description: Password updated; sessions revoked }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
+
+  /invite/accept:
+    post:
+      tags: [auth]
+      summary: Accept an admin invite by setting a first password (D5)
+      description: >-
+        Consumes an invite token (emailed by POST /admin/users with send_invite),
+        sets the account's first password, and verifies + activates it (invited
+        accounts start pending_verification with no password).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, new_password]
+              properties:
+                token: { type: string }
+                new_password: { type: string, minLength: 12 }
+      responses:
+        "200": { description: Password set; account verified and active }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "422": { $ref: "#/components/responses/Validation" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /token/refresh:
     post:
@@ -287,6 +322,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /logout:
     post:
@@ -302,6 +338,7 @@ paths:
               description: Clears the session cookie (Max-Age=0)
               schema: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   # ----------------------------------------------------------------- self/me
   /me:
@@ -315,6 +352,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UserDetail" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
     patch:
       tags: [me]
       summary: Update current user profile (FR-11)
@@ -336,6 +374,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /me/password:
     post:
@@ -355,6 +394,7 @@ paths:
         "200": { description: Password changed }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "422": { $ref: "#/components/responses/Validation" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /me/totp/start:
     post:
@@ -372,6 +412,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /me/totp/confirm:
     post:
@@ -400,6 +441,7 @@ paths:
                     items: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "422": { $ref: "#/components/responses/Validation" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /me/totp/disable:
     post:
@@ -419,6 +461,7 @@ paths:
         "200": { description: TOTP disabled }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "422": { $ref: "#/components/responses/Validation" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /me/sessions:
     get:
@@ -433,6 +476,7 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/Session" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /me/sessions/{id}:
     delete:
@@ -444,6 +488,7 @@ paths:
         "204": { description: Revoked }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   # -------------------------------------------------------------- admin users
   /admin/users:
@@ -479,6 +524,7 @@ paths:
               schema: { $ref: "#/components/schemas/UserPage" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
     post:
       tags: [admin-users]
       summary: Create / provision a user of any type (FR-12)
@@ -498,6 +544,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /admin/users/{id}:
     parameters:
@@ -540,6 +587,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
+        "500": { $ref: "#/components/responses/Internal" }
     delete:
       tags: [admin-users]
       summary: Delete a user (FR-12)
@@ -555,6 +603,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /admin/users/{id}/restore:
     parameters:
@@ -579,6 +628,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "422": { $ref: "#/components/responses/Validation" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /admin/users/{id}/promote:
     parameters:
@@ -614,6 +664,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PromotionConflict" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /admin/users/{id}/roles:
     parameters:
@@ -632,6 +683,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/Validation" }
+        "500": { $ref: "#/components/responses/Internal" }
     delete:
       tags: [admin-rbac]
       summary: Revoke a (site, role) from a user (FR-15)
@@ -645,6 +697,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   # ------------------------------------------------------------- admin sites
   /admin/sites:
@@ -661,6 +714,7 @@ paths:
                 items: { $ref: "#/components/schemas/Site" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
     post:
       tags: [admin-rbac]
       summary: Register a site; seeds default roles (FR-13)
@@ -713,6 +767,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SiteNotEmpty" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /admin/sites/{id}/roles:
     parameters:
@@ -731,6 +786,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
     post:
       tags: [admin-rbac]
       summary: Add a role to a site (FR-14)
@@ -778,6 +834,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   # ---------------------------------------------------- admin service clients (V2)
   /admin/service-clients:
@@ -794,6 +851,7 @@ paths:
                 items: { $ref: "#/components/schemas/ServiceClient" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
     post:
       tags: [admin-rbac]
       summary: Create a service client (FR-20)
@@ -813,6 +871,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /admin/service-clients/{id}:
     parameters:
@@ -825,6 +884,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /admin/service-clients/{id}/rotate:
     parameters:
@@ -842,6 +902,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   # -------------------------------------------------------------- BE→BE
   /internal/login:
@@ -880,6 +941,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "422": { $ref: "#/components/responses/Validation" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /internal/login/mfa:
     post:
@@ -911,6 +973,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "422": { $ref: "#/components/responses/Validation" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /internal/token/mint:
     post:
@@ -944,6 +1007,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/Validation" }
+        "500": { $ref: "#/components/responses/Internal" }
 
   /introspect:
     post:
@@ -1014,6 +1078,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
 
 # ============================================================ components
 components:
@@ -1091,6 +1156,11 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     BadRequest:
       description: Malformed request (e.g. invalid JSON)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Internal:
+      description: Unexpected server error
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

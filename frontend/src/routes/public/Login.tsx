@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../auth/AuthContext';
 import { APIError } from '../../api/client';
 
@@ -58,8 +58,13 @@ export function Login() {
         {err && <div className="error">{err}</div>}
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
           <button type="submit">{mfa ? 'verify' : 'log in'}</button>
-          {!mfa && <button type="button" className="secondary" onClick={() => nav(`/signup?site=${site}`)}>sign up</button>}
+          {!mfa && <button type="button" className="secondary" onClick={() => nav(`/signup?site=${encodeURIComponent(site)}`)}>sign up</button>}
         </div>
+        {!mfa && (
+          <p className="muted" style={{ marginTop: 12 }}>
+            <Link to={`/password/reset${site ? `?site=${encodeURIComponent(site)}` : ''}`}>forgot password?</Link>
+          </p>
+        )}
       </form>
     </div>
   );

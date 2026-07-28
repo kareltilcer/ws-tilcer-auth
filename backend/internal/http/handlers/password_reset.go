@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/tilcer/auth/backend/internal/audit"
-	"github.com/tilcer/auth/backend/internal/db"
 	"github.com/tilcer/auth/backend/internal/http/respond"
 
 	"github.com/tilcer/auth/backend/internal/mail"
@@ -83,13 +82,23 @@ func (h *Deps) resolveResetTarget(r *http.Request, siteID, email string) (*users
 		return nil, err
 	}
 	if u, err := users.FindSingleByEmail(r.Context(), h.DB, siteID, email); err == nil {
-		return u, nil
+		// Mirror the global branch above: only an active single_site account may
+		// reset. A disabled account must not regain access via reset, and a
+		// pending_verification one can't be activated by reset-confirm (its
+		// finalStep only revokes sessions), so issuing a token would just set a
+		// password the account still can't log in with. Both belong on the
+		// invite/verification flow, not reset.
+		if u.Status == users.StatusActive {
+			return u, nil
+		}
+	} else if !errors.Is(err, users.ErrNotFound) {
+		return nil, err
 	}
 	return nil, users.ErrNotFound
 }
 
 func (h *Deps) sendResetMail(to, plain, siteKey string) {
-	link := h.Cfg.BaseURL + "/password/reset-confirm?token=" + plain + "&site=" + siteKey
+	link := h.buildEmailLink("/password/reset-confirm", plain, siteKey)
 	_ = h.Mailer.Send(context.Background(), mail.Message{
 		To:      to,
 		Subject: "Reset your password",
@@ -103,12 +112,12 @@ type resetConfirmReq struct {
 }
 
 // PasswordResetConfirm implements POST /password/reset-confirm (FR-10). On success
-// the user's hash is rotated and ALL of their sessions are revoked.
+// the user's hash is rotated and ALL of their sessions are revoked in the same tx.
+// Committing the rotation while leaving sessions live would let whoever triggered
+// the reset keep riding pre-reset cookies.
 //
-// Argon2id encode runs AFTER the token is validated and consumed, not before.
-// Otherwise an unauthenticated attacker could submit bogus tokens and force the
-// server to burn ~100–250 ms of CPU per request — a cheap DoS amplifier against
-// the per-IP rate-limit budget, which is sized for cheap requests.
+// The consume→hash→update ordering (and its DoS rationale) lives in
+// setPasswordFromToken, shared with InviteAccept.
 func (h *Deps) PasswordResetConfirm(w http.ResponseWriter, r *http.Request) {
 	var req resetConfirmReq
 	if err := decodeJSON(r, &req); err != nil {
@@ -119,31 +128,14 @@ func (h *Deps) PasswordResetConfirm(w http.ResponseWriter, r *http.Request) {
 		respond.Validation(w, "token + 12-char new_password required")
 		return
 	}
-	// Consume token, hash password, rotate, revoke all sessions atomically. If
-	// any step fails the password is NOT changed — the alternative (commit
-	// password rotation while leaving sessions live) means the attacker who
-	// triggered the reset can still ride pre-reset cookies.
-	var userID string
-	txErr := db.WithTx(r.Context(), h.DB, func(tx *sql.Tx) error {
-		uid, err := users.ConsumeEmailToken(r.Context(), tx, users.KindReset, req.Token)
-		if err != nil {
+	ctx := r.Context()
+	userID, txErr := h.setPasswordFromToken(ctx, users.KindReset, req.Token, req.NewPassword,
+		func(tx *sql.Tx, uid string) error {
+			_, err := tx.ExecContext(ctx,
+				`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
+				time.Now().UTC().Format(time.RFC3339Nano), uid)
 			return err
-		}
-		hash, err := h.Hasher.Encode(req.NewPassword)
-		if err != nil {
-			return err
-		}
-		if err := users.UpdatePassword(r.Context(), tx, uid, hash); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(r.Context(),
-			`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`,
-			time.Now().UTC().Format(time.RFC3339Nano), uid); err != nil {
-			return err
-		}
-		userID = uid
-		return nil
-	})
+		})
 	if txErr != nil {
 		if errors.Is(txErr, users.ErrTokenInvalid) {
 			respond.Validation(w, "token invalid or expired")
@@ -153,7 +145,7 @@ func (h *Deps) PasswordResetConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if userID != "" {
-		_ = audit.Log(r.Context(), h.DB, userID, "password.reset_confirm", userID, nil)
+		_ = audit.Log(ctx, h.DB, userID, "password.reset_confirm", userID, nil)
 	}
 	respond.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

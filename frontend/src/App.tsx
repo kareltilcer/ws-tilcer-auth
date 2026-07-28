@@ -3,6 +3,9 @@ import { useAuth } from './auth/AuthContext';
 import { Login } from './routes/public/Login';
 import { Signup } from './routes/public/Signup';
 import { VerifyEmail } from './routes/public/VerifyEmail';
+import { AcceptInvite } from './routes/public/AcceptInvite';
+import { RequestPasswordReset } from './routes/public/RequestPasswordReset';
+import { ResetPassword } from './routes/public/ResetPassword';
 import { Profile } from './routes/self/Profile';
 import { Security } from './routes/self/Security';
 import { Sessions } from './routes/self/Sessions';
@@ -59,6 +62,9 @@ export function App() {
         <Route path="/login" element={<Login />} />
         <Route path="/signup" element={<Signup />} />
         <Route path="/verify-email" element={<VerifyEmail />} />
+        <Route path="/invite" element={<AcceptInvite />} />
+        <Route path="/password/reset" element={<RequestPasswordReset />} />
+        <Route path="/password/reset-confirm" element={<ResetPassword />} />
         <Route path="/me" element={<RequireAuth><Profile /></RequireAuth>} />
         <Route path="/me/security" element={<RequireAuth><Security /></RequireAuth>} />
         <Route path="/me/sessions" element={<RequireAuth><Sessions /></RequireAuth>} />

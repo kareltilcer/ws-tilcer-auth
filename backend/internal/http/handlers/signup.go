@@ -103,7 +103,7 @@ func (h *Deps) Signup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Deps) sendVerification(to, plain, siteKey string) {
-	link := h.Cfg.BaseURL + "/verify-email?token=" + plain + "&site=" + siteKey
+	link := h.buildEmailLink("/verify-email", plain, siteKey)
 	_ = h.Mailer.Send(context.Background(), mail.Message{
 		To:      to,
 		Subject: "Verify your email",

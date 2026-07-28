@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -84,6 +85,20 @@ func decodeJSON(r *http.Request, dst any) error {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	return dec.Decode(dst)
+}
+
+// buildEmailLink assembles a link emailed to a user for a token-gated flow
+// (verify-email, invite, password reset). Both values are URL-query-escaped: the
+// token is RawURLEncoding (already safe) but siteKey is site-controlled and a
+// reserved character (`&`, `#`, `+`, space, …) would otherwise truncate or
+// corrupt the query and drop the token or site from the link. site is omitted
+// entirely when empty (multi_site/superuser invitees have no bound site).
+func (h *Deps) buildEmailLink(path, token, siteKey string) string {
+	link := h.Cfg.BaseURL + path + "?token=" + url.QueryEscape(token)
+	if siteKey != "" {
+		link += "&site=" + url.QueryEscape(siteKey)
+	}
+	return link
 }
 
 // parseRFC parses RFC3339Nano timestamps with the import already used elsewhere.

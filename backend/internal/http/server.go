@@ -90,6 +90,7 @@ func NewRouter(d *Deps) http.Handler {
 	rlLogin := ratelimit.New(ratelimit.Spec{Events: 20, Window: 15 * time.Minute})
 	rlMfa := ratelimit.New(ratelimit.Spec{Events: 10, Window: 15 * time.Minute})
 	rlReset := ratelimit.New(ratelimit.Spec{Events: 10, Window: time.Hour})
+	rlInvite := ratelimit.New(ratelimit.Spec{Events: 10, Window: time.Hour})
 	rlRefresh := ratelimit.New(ratelimit.Spec{Events: 60, Window: time.Minute, Burst: 60})
 	rlIntrospect := ratelimit.New(ratelimit.Spec{Events: 100, Window: time.Second, Burst: 200})
 
@@ -118,6 +119,12 @@ func NewRouter(d *Deps) http.Handler {
 		r.Use(authmw.RateLimit(rlReset, authmw.IPKey))
 		r.Post("/password/reset-request", hd.PasswordResetRequest)
 		r.Post("/password/reset-confirm", hd.PasswordResetConfirm)
+	})
+	// Invite acceptance: the recipient of an admin invite email sets their first
+	// password (D5). Public + token-gated, same shape as reset-confirm.
+	r.Group(func(r chi.Router) {
+		r.Use(authmw.RateLimit(rlInvite, authmw.IPKey))
+		r.Post("/invite/accept", hd.InviteAccept)
 	})
 
 	r.Group(func(r chi.Router) {

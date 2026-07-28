@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -151,7 +152,7 @@ func (h *Deps) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
 		respond.Validation(w, "invalid type")
 		return
 	}
-	var siteID string
+	var siteID, siteKey string
 	if t == users.SingleSite {
 		if req.SiteID == "" {
 			respond.Validation(w, "site_id required for single_site")
@@ -163,6 +164,7 @@ func (h *Deps) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		siteID = s.ID
+		siteKey = s.Key
 	}
 
 	var passwordHash sql.NullString
@@ -229,10 +231,19 @@ func (h *Deps) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
 
 	// Default to invite when no password supplied (D5).
 	sendInvite := req.SendInvite == nil || *req.SendInvite
+	invited := false
 	if !passwordHash.Valid && sendInvite {
-		_, plain, err := users.IssueEmailToken(r.Context(), h.DB, created.ID, users.KindInvite, 72*60*60*1e9)
-		if err == nil {
-			go h.sendInvite(created.Email, plain)
+		// Detached from the request context: the account is already committed, so
+		// the invite token must still be issued if the client disconnects.
+		_, plain, err := users.IssueEmailToken(context.Background(), h.DB, created.ID, users.KindInvite, 72*time.Hour)
+		if err != nil {
+			h.Logger.Error("invite token issue failed",
+				slog.String("user_id", created.ID),
+				slog.String("err", err.Error()),
+			)
+		} else {
+			invited = true
+			go h.sendInvite(created.Email, plain, siteKey)
 		}
 	}
 
@@ -243,7 +254,7 @@ func (h *Deps) AdminCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	grants, _ := users.AllGrants(r.Context(), h.DB, created.ID)
 	_ = audit.Log(r.Context(), h.DB, claimSubject(actor), "user.create", created.ID, map[string]any{
-		"type": string(created.Type), "invited": sendInvite && !passwordHash.Valid,
+		"type": string(created.Type), "invited": invited,
 	})
 	respond.WriteJSON(w, http.StatusCreated, struct {
 		publicUser
@@ -456,8 +467,12 @@ func (h *Deps) AdminRestoreUser(w http.ResponseWriter, r *http.Request) {
 	}{toPublic(full), grants})
 }
 
-func (h *Deps) sendInvite(to, plain string) {
-	link := h.Cfg.BaseURL + "/invite?token=" + plain
+// sendInvite emails the invite link. siteKey is threaded through for single_site
+// invitees: login is site-scoped and a single_site user has no way to learn their
+// internal site key otherwise, so without it they could set a password but never
+// log in. Empty for multi_site/superuser (no bound site), who pick a site at login.
+func (h *Deps) sendInvite(to, plain, siteKey string) {
+	link := h.buildEmailLink("/invite", plain, siteKey)
 	_ = h.Mailer.Send(context.Background(), mail.Message{
 		To:      to,
 		Subject: "You've been invited",

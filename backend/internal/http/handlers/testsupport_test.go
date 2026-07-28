@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,7 +39,61 @@ type fixture struct {
 	Signer   *authjwt.Signer
 	Sessions *session.Store
 	MFA      *mfachallenge.Store
+	Mailer   *captureMailer
 	Router   http.Handler
+}
+
+// captureMailer records every sent message on an unbounded, mutex-guarded FIFO
+// queue so tests can assert on emitted mail (e.g. the invite link's origin).
+// Send never blocks and never drops: handlers fire mail from `go h.…Send(…)`
+// goroutines, so a blocking sink would leak goroutines and a lossy one (the old
+// fixed-buffer channel that dropped once full) would make assertions flaky.
+// `ping` (buffered depth 1) just wakes a waiting nextMail; the queue itself is
+// the source of truth, so a coalesced ping never loses a message.
+type captureMailer struct {
+	mu   sync.Mutex
+	msgs []mail.Message
+	ping chan struct{}
+}
+
+func newCaptureMailer() *captureMailer {
+	return &captureMailer{ping: make(chan struct{}, 1)}
+}
+
+func (m *captureMailer) Send(_ context.Context, msg mail.Message) error {
+	m.mu.Lock()
+	m.msgs = append(m.msgs, msg)
+	m.mu.Unlock()
+	select {
+	case m.ping <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// nextMail returns the oldest not-yet-consumed message in FIFO order, failing the
+// test if none arrives within the timeout. It synchronizes against the handler's
+// background send goroutine; because the queue is lossless, a test that emits a
+// single mail (the common case) always gets exactly that message.
+func (f *fixture) nextMail() mail.Message {
+	f.t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		f.Mailer.mu.Lock()
+		if len(f.Mailer.msgs) > 0 {
+			msg := f.Mailer.msgs[0]
+			f.Mailer.msgs = f.Mailer.msgs[1:]
+			f.Mailer.mu.Unlock()
+			return msg
+		}
+		f.Mailer.mu.Unlock()
+		select {
+		case <-f.Mailer.ping:
+		case <-deadline:
+			f.t.Fatal("timed out waiting for outgoing mail")
+			return mail.Message{}
+		}
+	}
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -62,6 +117,9 @@ func newFixture(t *testing.T) *fixture {
 		JWTSecret:       []byte("test-jwt-secret-32-bytes-padding!"),
 		TOTPEncKey:      []byte("test-totp-aesgcm-key-32-bytes!!!"),
 		BaseURL:         "http://test",
+		// Distinct from BaseURL so tests can prove emailed links use the SPA origin
+		// (AppURL), not the API origin (BaseURL). Mirrors a split deploy.
+		AppURL:          "http://app.test",
 		AllowedOrigins:  []string{"http://test"},
 		DBPath:          dbPath,
 		DefaultRoles:    []string{"admin", "editor", "reader"},
@@ -75,7 +133,7 @@ func newFixture(t *testing.T) *fixture {
 	signer := authjwt.New(cfg.JWTSecret, cfg.BaseURL, time.Duration(cfg.JWTAccessTTLSec)*time.Second)
 	sessions := session.New(database, time.Duration(cfg.SessionTTLDays)*24*time.Hour)
 	mfaStore := mfachallenge.New(database, 5*time.Minute)
-	mailer := &mail.LogMailer{From: "auth@test", Logger: logger}
+	mailer := newCaptureMailer()
 
 	router := httpx.NewRouter(&httpx.Deps{
 		Cfg:       cfg,
@@ -96,6 +154,7 @@ func newFixture(t *testing.T) *fixture {
 		Signer:   signer,
 		Sessions: sessions,
 		MFA:      mfaStore,
+		Mailer:   mailer,
 		Router:   router,
 	}
 }

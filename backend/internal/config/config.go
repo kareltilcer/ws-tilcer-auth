@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -22,8 +23,18 @@ type Config struct {
 	// service_clients; optional first-run seed comes from AUTH_SERVICE_CLIENTS_SEED.
 	ServiceClientsSeed string
 	TOTPEncKey         []byte // 32 bytes for AES-GCM
-	BaseURL            string // e.g. https://auth.tilcer.cz; used for `iss` and OAuth redirect
-	AllowedOrigins     []string
+	// BaseURL is the API's own public origin — e.g. https://auth.tilcer.cz/api in a
+	// split deploy. It backs the JWT `iss` and the Google OAuth callback URL
+	// (registered with Google, must resolve to the backend). It is NOT where the SPA
+	// lives, so it must not be used for links we email — see AppURL / AppBaseURL().
+	BaseURL string
+	// AppURL is the browser-facing SPA origin — where emailed links (invite,
+	// verify-email, password-reset-confirm) and post-login OAuth redirects must
+	// point (e.g. https://auth.tilcer.cz). Empty means "same origin as BaseURL"
+	// (single-host dev / any deploy fronting SPA+API together); read it via
+	// AppBaseURL() so that fallback applies.
+	AppURL         string
+	AllowedOrigins []string
 	SessionTTLDays     int
 	JWTAccessTTLSec    int // fixed 900 (15 min) per PRD; kept tunable for tests
 
@@ -82,6 +93,7 @@ func Load() (*Config, error) {
 	c := &Config{
 		Addr:                    envDefault("AUTH_ADDR", ":9999"),
 		BaseURL:                 strings.TrimRight(envDefault("AUTH_BASE_URL", ""), "/"),
+		AppURL:                  strings.TrimRight(envDefault("AUTH_APP_URL", ""), "/"),
 		AllowedOrigins:          splitCSV(os.Getenv("AUTH_ALLOWED_ORIGINS")),
 		DBPath:                  os.Getenv("AUTH_DB_PATH"),
 		BootstrapEmail:          strings.ToLower(strings.TrimSpace(os.Getenv("AUTH_BOOTSTRAP_EMAIL"))),
@@ -140,6 +152,40 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
+// AppBaseURL is the browser-facing origin for emailed links and post-login OAuth
+// redirects — i.e. where the SPA is served. In a split deploy the SPA and the API
+// live on different origins (SPA at https://auth.tilcer.cz, API at
+// https://auth.tilcer.cz/api). BaseURL must stay the API origin (it backs the
+// OAuth callback registration and the JWT `iss`), so a link built from it would
+// carry the /api prefix and 404 against the SPA. AUTH_APP_URL names the SPA
+// origin; it defaults to BaseURL for the single-origin case (dev, and any deploy
+// that fronts SPA+API on one host).
+func (c *Config) AppBaseURL() string {
+	if c.AppURL != "" {
+		return c.AppURL
+	}
+	return c.BaseURL
+}
+
+// PathPrefix is the URL path under which the API is mounted, derived from
+// BaseURL — "" when the API owns the root (single-origin dev/deploy) or e.g.
+// "/api" in a split deploy where the SPA owns the root and the API is fronted
+// under a sub-path.
+//
+// Path-scoped cookies on the OAuth callback / MFA hop MUST include this prefix.
+// The browser matches a Set-Cookie Path against the request path it actually
+// navigates to (e.g. /api/oauth/google/callback for the Google redirect, or
+// /api/login/mfa for the SPA's MFA POST), NOT the backend's post-proxy view. A
+// bare "/oauth/google/callback" path therefore fails to prefix-match in a split
+// deploy and the cookie is silently withheld, breaking the flow.
+func (c *Config) PathPrefix() string {
+	u, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimRight(u.Path, "/")
+}
+
 func envDefault(key, fallback string) string {
 	if v, ok := os.LookupEnv(key); ok && v != "" {
 		return v
@@ -181,9 +227,11 @@ func splitCSV(s string) []string {
 	return out
 }
 
-// String redacts secrets for logging.
+// String redacts secrets for logging. AppURL is logged raw (not via AppBaseURL())
+// so an empty value is visible as "unset — falling back to BaseURL", rather than
+// masquerading as an explicit AUTH_APP_URL that happens to equal BaseURL.
 func (c *Config) String() string {
-	return fmt.Sprintf("Config{Addr:%s BaseURL:%s Origins:%v DB:%s Argon:{m:%d t:%d p:%d} Mail:{resend:%t smtp:%s:%d} OAuth:{google:%t} SessionTTLd:%d DevSeed:%t}",
-		c.Addr, c.BaseURL, c.AllowedOrigins, c.DBPath, c.ArgonMemoryKiB, c.ArgonTime, c.ArgonThreads,
+	return fmt.Sprintf("Config{Addr:%s BaseURL:%s AppURL:%s Origins:%v DB:%s Argon:{m:%d t:%d p:%d} Mail:{resend:%t smtp:%s:%d} OAuth:{google:%t} SessionTTLd:%d DevSeed:%t}",
+		c.Addr, c.BaseURL, c.AppURL, c.AllowedOrigins, c.DBPath, c.ArgonMemoryKiB, c.ArgonTime, c.ArgonThreads,
 		c.ResendAPIKey != "", c.SMTPHost, c.SMTPPort, c.GoogleOAuthClientID != "", c.SessionTTLDays, c.DevSeed)
 }

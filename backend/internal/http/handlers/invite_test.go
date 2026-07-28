@@ -3,6 +3,7 @@ package handlers_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,4 +166,34 @@ func TestInviteAccept(t *testing.T) {
 		})
 		assertStatus(t, resp, http.StatusUnprocessableEntity)
 	})
+}
+
+// TestInviteEmailLinkTargetsAppOrigin is the regression guard for the split-deploy
+// 404: the invite email must link to the SPA origin (AppURL, http://app.test in
+// the fixture), NOT the API origin (BaseURL, http://test) — because /invite is a
+// SPA route with no backend GET handler, an /api-prefixed link 404s. The fixture
+// mirrors a split deploy by setting AppURL distinct from BaseURL.
+func TestInviteEmailLinkTargetsAppOrigin(t *testing.T) {
+	f := newFixture(t)
+	f.createSite("blog", "Blog")
+	su := f.createUser(userSpec{Email: "root@example.com", Type: users.Superuser})
+	bearer := mintBearer(t, f, su, "blog")
+	auth := map[string]string{"Authorization": "Bearer " + bearer}
+
+	resp := f.doRaw(http.MethodPost, "/admin/users", map[string]any{
+		"email":        "invitee@example.com",
+		"display_name": "Invitee",
+		"type":         "multi_site",
+		"send_invite":  true,
+	}, auth)
+	assertStatus(t, resp, http.StatusCreated)
+
+	msg := f.nextMail()
+	if !strings.Contains(msg.Text, "http://app.test/invite?token=") {
+		t.Fatalf("invite mail does not link to the SPA origin; body:\n%s", msg.Text)
+	}
+	// Must not leak the API origin or an /api-prefixed path into the link.
+	if strings.Contains(msg.Text, "http://test/invite") || strings.Contains(msg.Text, "/api/invite") {
+		t.Fatalf("invite link points at the API origin (would 404); body:\n%s", msg.Text)
+	}
 }

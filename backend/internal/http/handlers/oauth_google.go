@@ -48,7 +48,7 @@ func (h *Deps) OAuthGoogleStart(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "_oauth_nonce",
 		Value:    nonce,
-		Path:     "/oauth/google/callback",
+		Path:     h.Cfg.PathPrefix() + "/oauth/google/callback",
 		Secure:   true,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
@@ -80,7 +80,7 @@ func (h *Deps) OAuthGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "_oauth_nonce",
 		Value:    "",
-		Path:     "/oauth/google/callback",
+		Path:     h.Cfg.PathPrefix() + "/oauth/google/callback",
 		Secure:   true,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
@@ -163,7 +163,7 @@ func (h *Deps) OAuthGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{
 			Name:     mfaPendingCookie,
 			Value:    plain,
-			Path:     "/login/mfa",
+			Path:     h.Cfg.PathPrefix() + "/login/mfa",
 			Secure:   true,
 			HttpOnly: true,
 			SameSite: http.SameSiteLaxMode,
@@ -171,7 +171,9 @@ func (h *Deps) OAuthGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		})
 		next := st.Redirect
 		if next == "" {
-			next = h.Cfg.BaseURL + "/login/mfa"
+			// Browser redirect → the SPA, so AppBaseURL() (not BaseURL, which is the
+			// /api origin and would 404 /login/mfa against the backend).
+			next = h.Cfg.AppBaseURL() + "/login/mfa"
 		}
 		u, _ := url.Parse(next)
 		q := u.Query()
@@ -193,7 +195,8 @@ func (h *Deps) OAuthGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	// here because nothing on this code path consumes it.
 	target := st.Redirect
 	if target == "" {
-		target = h.Cfg.BaseURL
+		// Browser lands on the SPA, not the API origin.
+		target = h.Cfg.AppBaseURL()
 	}
 	http.Redirect(w, r, target, http.StatusFound)
 }

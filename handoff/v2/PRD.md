@@ -340,7 +340,8 @@ Env vars (values in Coolify):
 - `AUTH_DB_PATH` — SQLite file path (persisted volume).
 - `AUTH_BOOTSTRAP_EMAIL` (+ `AUTH_BOOTSTRAP_PASSWORD` or invite) — initial **superuser** seed.
 - `AUTH_DEFAULT_ROLES` — optional override of the default role template (default `admin,editor,reader`).
-- `AUTH_BASE_URL` — `https://auth.tilcer.cz` (links, OAuth redirect, JWT `iss`).
+- `AUTH_BASE_URL` — the **API** origin (JWT `iss` + Google OAuth callback registration). In a split deploy where the API is fronted under `/api`, this is `https://auth.tilcer.cz/api`.
+- `AUTH_APP_URL` — the **SPA** origin that emailed links (invite / verify-email / password-reset-confirm) and post-login OAuth redirects point to, e.g. `https://auth.tilcer.cz` (no `/api`). Defaults to `AUTH_BASE_URL` when unset (single-origin deploys). Must NOT carry the `/api` prefix, or invite/verify/reset links 404 against the backend.
 - `AUTH_ALLOWED_ORIGINS` — CORS allowlist (`https://*.tilcer.cz`).
 - `AUTH_SESSION_TTL_DAYS` — session sliding window (default `90`).
 - `AUTH_ARGON2_MEMORY_KIB` / `AUTH_ARGON2_ITERATIONS` / `AUTH_ARGON2_PARALLELISM` — password-hash tuning (defaults `65536` / `3` / `2`).

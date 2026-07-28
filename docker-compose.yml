@@ -9,7 +9,18 @@ services:
     container_name: tilcer-auth-backend
     environment:
       AUTH_DB_PATH: /data/auth.db
+      # BaseURL = the API's own origin (JWT `iss` + Google OAuth callback).
       AUTH_BASE_URL: ${AUTH_BASE_URL:-http://localhost:9999}
+      # AppURL = the SPA origin, where emailed links (invite/verify/reset) resolve.
+      # The :5173 default is for LOCAL DEV, where the SPA and API are split across
+      # ports (SPA :5173, API :9999). In any real deploy set AUTH_APP_URL to the
+      # site origin WITHOUT the /api suffix (e.g. https://auth.tilcer.cz) so links
+      # don't 404 against the backend.
+      # NOTE: this default is non-empty, so leaving AUTH_APP_URL unset here does
+      # NOT trigger the backend's AppBaseURL()->AUTH_BASE_URL fallback (see
+      # config.go). For a single-origin deploy, set AUTH_APP_URL equal to
+      # AUTH_BASE_URL explicitly rather than relying on that fallback.
+      AUTH_APP_URL: ${AUTH_APP_URL:-http://localhost:5173}
       AUTH_ALLOWED_ORIGINS: ${AUTH_ALLOWED_ORIGINS:-http://localhost:5173}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-only-change-me-jwt-secret-32-bytes!}
       AUTH_SERVICE_SECRET: ${AUTH_SERVICE_SECRET:-dev-only-change-me-service-secret}

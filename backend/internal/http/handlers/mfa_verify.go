@@ -38,7 +38,7 @@ func (h *Deps) MfaVerify(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     mfaPendingCookie,
 		Value:    "",
-		Path:     "/login/mfa",
+		Path:     h.Cfg.PathPrefix() + "/login/mfa",
 		Secure:   true,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,

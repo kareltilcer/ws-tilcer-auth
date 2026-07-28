@@ -88,13 +88,17 @@ func decodeJSON(r *http.Request, dst any) error {
 }
 
 // buildEmailLink assembles a link emailed to a user for a token-gated flow
-// (verify-email, invite, password reset). Both values are URL-query-escaped: the
-// token is RawURLEncoding (already safe) but siteKey is site-controlled and a
-// reserved character (`&`, `#`, `+`, space, …) would otherwise truncate or
-// corrupt the query and drop the token or site from the link. site is omitted
-// entirely when empty (multi_site/superuser invitees have no bound site).
+// (verify-email, invite, password reset). The path is a SPA route, so the link is
+// built from AppBaseURL() (the browser-facing SPA origin), NOT BaseURL (the API
+// origin): in a split deploy BaseURL carries an /api prefix, and /api/invite hits
+// the backend — which has no GET handler for it — and 404s. Both values are
+// URL-query-escaped: the token is RawURLEncoding (already safe) but siteKey is
+// site-controlled and a reserved character (`&`, `#`, `+`, space, …) would
+// otherwise truncate or corrupt the query and drop the token or site from the
+// link. site is omitted entirely when empty (multi_site/superuser invitees have
+// no bound site).
 func (h *Deps) buildEmailLink(path, token, siteKey string) string {
-	link := h.Cfg.BaseURL + path + "?token=" + url.QueryEscape(token)
+	link := h.Cfg.AppBaseURL() + path + "?token=" + url.QueryEscape(token)
 	if siteKey != "" {
 		link += "&site=" + url.QueryEscape(siteKey)
 	}
